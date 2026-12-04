@@ -1,0 +1,322 @@
+// Панель керівництва: директор (перегляд своїх міст) і адміністратори (усе).
+import { t } from './i18n.js';
+import { call } from './api.js';
+import { $, $$, esc, ymd, hm, addDays, fmtDate, fmtDur, fmtDist, fmtSize, toast, modal, confirmDialog, errText, statusChip, flagChips, base64ToBlob } from './util.js';
+import { header, bindHeader, state, rerender } from './app.js';
+
+let rootEl = null, boot = null;
+const isAdmin = () => ['admin', 'superadmin'].includes(boot.user.role);
+const COLORS = ['#2563eb', '#db2777', '#16a34a', '#ea580c', '#7c3aed', '#0891b2'];
+
+function getCity() {
+  const allowed = boot.allowedCities || [];
+  let c = localStorage.getItem('adminCity');
+  if (!allowed.includes(c)) c = allowed[0] || '';
+  return c;
+}
+function setCity(c) { localStorage.setItem('adminCity', c); }
+
+function shell(content, active) {
+  const city = getCity();
+  const tabs = isAdmin() ? [['feed', '📅'], ['users', '👥'], ['holidays', '🏖'], ['settings', '⚙️'], ['logins', '🔑']] : [];
+  return `${header()}
+  <div class="admin-bar">
+    <select id="city-sel" aria-label="${esc(t('city'))}">${(boot.allowedCities || []).map(c => `<option ${c === city ? 'selected' : ''}>${esc(c)}</option>`).join('')}</select>
+  </div>
+  ${tabs.length ? `<nav class="tabs">${tabs.map(([k, ic]) => `<a href="#/${k}" class="${active === k ? 'on' : ''}">${ic} <span>${esc(t(k))}</span></a>`).join('')}</nav>` : ''}
+  <main class="screen ${active === 'users' || active === 'logins' ? 'wide' : ''}">${content}</main>`;
+}
+function bindShell() {
+  bindHeader(rerender);
+  $('#city-sel')?.addEventListener('change', e => { setCity(e.target.value); if (location.hash.startsWith('#/day/')) location.hash = '#/feed'; else draw(); });
+}
+
+// ---------- стрічка днів ----------
+let feedDays = 21;
+async function renderFeed() {
+  const city = getCity();
+  rootEl.innerHTML = shell(`<div id="feed"><div class="spinner"></div></div>`, 'feed');
+  bindShell();
+  if (!city) { $('#feed').innerHTML = `<p class="muted">—</p>`; return; }
+  try {
+    const r = await call('feed', { city, from: addDays(ymd(), -(feedDays - 1)), to: ymd() });
+    const el = $('#feed');
+    if (!el) return;
+    el.innerHTML = `
+      ${!r.people.length ? `<div class="alert muted">${esc(t('noAmbassadors'))}</div>` : ''}
+      <ul class="day-list">${r.days.map(d => `
+        <li><a class="day-card link ${d.weekend ? 'weekend' : ''}" href="#/day/${d.date}">
+          <div class="day-date">${esc(fmtDate(d.date))}${d.holiday ? ` <span class="muted small">· ${esc(d.holiday)}</span>` : ''}</div>
+          ${d.people.map(p => `<div class="person-line">
+            <span class="pname">${esc(p.name)}</span>
+            <span class="row wrap gap">${statusChip(p.status)}${flagChips(p.flags)}</span>
+            ${p.workedMs ? `<span class="muted small">⏱ ${fmtDur(p.workedMs)} · 🏫 ${p.stops} · 🚶 ${fmtDist(p.distanceM)}</span>` : ''}
+          </div>`).join('')}
+        </a></li>`).join('')}</ul>
+      <button class="btn ghost" id="more">${esc(t('more'))}</button>`;
+    $('#more').addEventListener('click', () => { feedDays += 21; renderFeed(); });
+  } catch (e) { $('#feed').innerHTML = `<div class="alert bad">${esc(errText(e))}</div>`; }
+}
+
+// ---------- екран дня ----------
+let leafletP = null;
+function loadLeaflet() {
+  if (window.L) return Promise.resolve(window.L);
+  if (leafletP) return leafletP;
+  leafletP = new Promise((res, rej) => {
+    const css = document.createElement('link'); css.rel = 'stylesheet'; css.href = 'https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css'; document.head.appendChild(css);
+    const s = document.createElement('script'); s.src = 'https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js';
+    s.onload = () => res(window.L); s.onerror = () => { leafletP = null; rej(new Error('leaflet')); };
+    document.head.appendChild(s);
+  });
+  return leafletP;
+}
+
+async function renderDay(date) {
+  const city = getCity();
+  rootEl.innerHTML = shell(`
+    <div class="row between"><a class="btn ghost small" href="#/feed">← ${esc(t('back'))}</a><h1 class="day-h">${esc(fmtDate(date, { weekday: 'long', day: 'numeric', month: 'long' }))}</h1><span></span></div>
+    <div id="map" class="map"></div>
+    <div id="day"><div class="spinner"></div></div>`, 'feed');
+  bindShell();
+  let r;
+  try { r = await call('day', { city, date }); } catch (e) { $('#day').innerHTML = `<div class="alert bad">${esc(errText(e))}</div>`; return; }
+  const el = $('#day'); if (!el) return;
+  if (r.holiday) el.insertAdjacentHTML('beforebegin', `<div class="alert muted">⚪ ${esc(r.holiday)}</div>`);
+  el.innerHTML = r.people.length ? r.people.map((p, i) => personBlock(p, i, r)).join('') : `<div class="alert muted">${esc(t('noAmbassadors'))}</div>`;
+  bindDay(r);
+  drawMap(r);
+}
+
+function personBlock(p, i, r) {
+  const color = COLORS[i % COLORS.length];
+  const opts = ['', 'worked', 'dayoff', 'holiday', 'missed'];
+  return `<section class="card person">
+    <div class="row between"><h2><span class="dot" style="background:${color}"></span>${esc(p.name)}</h2></div>
+    <div class="row wrap gap">${statusChip(p.status)}${flagChips(p.flags)}</div>
+    ${p.reason || p.dayOffReason ? `<p class="muted small">${esc(p.reason || p.dayOffReason)}</p>` : ''}
+    ${p.shifts.length ? p.shifts.map(s => `
+      <dl class="facts">
+        <dt>${esc(t('shift'))}</dt><dd>${hm(s.startedAt)} – ${s.endedAt ? hm(s.endedAt) : '…'} ${s.autoClosed ? '⚠ ' + esc(t('fl_auto')) : ''}</dd>
+        <dt>${esc(t('workTime'))}</dt><dd><b>${fmtDur(s.workedMs)}</b></dd>
+        <dt>${esc(t('distance'))}</dt><dd>${fmtDist(s.distanceM)}</dd>
+        <dt>${esc(t('pausesLabel'))}</dt><dd>${s.pauses.length ? s.pauses.map(x => `⏸ ${hm(x.from)}–${x.to ? hm(x.to) : '…'} · ${esc(t('pr_' + x.reason))}${x.comment ? ' — ' + esc(x.comment) : ''}`).join('<br>') + `<br><span class="muted small">Σ ${fmtDur(s.pausedMs)}</span>` : esc(t('noPauses'))}</dd>
+        ${s.trackingGaps ? `<dt>📡</dt><dd>${esc(t('fl_gap'))} ×${s.trackingGaps}</dd>` : ''}
+      </dl>`).join('') : `<p class="muted">${esc(t('noShift'))}</p>`}
+    ${p.stopList.length ? `<h3>${esc(t('stops'))}</h3><ol class="stop-detail">${p.stopList.map(s => `
+      <li><div><b>${esc(s.name)}</b> <span class="muted small">${hm(s.arrivedAt)}${s.leftAt ? '–' + hm(s.leftAt) : ''}</span></div>
+        <div class="files">${s.files.map(f => f.kind === 'photo'
+          ? `<button class="ph" data-file="${esc(f.id)}" data-kind="photo" title="${esc(f.name)}">📷</button>`
+          : `<div class="au" data-file="${esc(f.id)}" data-kind="audio"><button class="btn small" data-listen>▶ ${esc(t('listen'))}</button> <span class="muted small">${fmtSize(f.size)}</span></div>`).join('')}</div>
+      </li>`).join('')}</ol>` : ''}
+    ${r.canEdit ? `<div class="field inline"><label>${esc(t('changeStatus'))}</label>
+      <select data-status-for="${esc(p.email)}">${opts.map(o => `<option value="${o}" ${(p.flags.includes('manual') ? p.status : '') === o ? 'selected' : ''}>${o ? esc(t('st_' + o)) : esc(t('autoStatus'))}</option>`).join('')}</select></div>` : ''}
+  </section>`;
+}
+
+const fileCache = new Map();
+async function fetchFile(id) {
+  if (fileCache.has(id)) return fileCache.get(id);
+  const f = await call('getFile', { id });
+  const url = URL.createObjectURL(base64ToBlob(f.base64, f.mime));
+  const v = { url, name: f.name, mime: f.mime };
+  fileCache.set(id, v); return v;
+}
+
+function bindDay(r) {
+  // фото підвантажуються одразу, аудіо — на клік
+  $$('.ph[data-file]').forEach(async b => {
+    try { const f = await fetchFile(b.dataset.file); b.innerHTML = `<img src="${f.url}" alt="">`; b.addEventListener('click', () => modal({ title: f.name, body: `<img class="full" src="${f.url}" alt=""><a class="btn ghost small" download="${esc(f.name)}" href="${f.url}">⬇ ${esc(t('download'))}</a>`, wide: true })); }
+    catch (e) { b.textContent = '⚠'; b.title = errText(e); }
+  });
+  $$('.au[data-file] [data-listen]').forEach(b => b.addEventListener('click', async () => {
+    const box = b.closest('.au'); b.disabled = true; b.textContent = '…';
+    try { const f = await fetchFile(box.dataset.file); box.innerHTML = `<audio controls autoplay src="${f.url}"></audio><a class="small" download="${esc(f.name)}" href="${f.url}">⬇ ${esc(t('download'))}</a>`; }
+    catch (e) { b.disabled = false; b.textContent = '▶ ' + t('listen'); toast(errText(e), 'bad'); }
+  }));
+  $$('[data-status-for]').forEach(s => s.addEventListener('change', async () => {
+    try { await call('setDayStatus', { email: s.dataset.statusFor, date: r.date, status: s.value }); toast(t('statusChanged')); draw(); }
+    catch (e) { toast(errText(e), 'bad'); }
+  }));
+}
+
+async function drawMap(r) {
+  const el = $('#map'); if (!el) return;
+  let L;
+  try { L = await loadLeaflet(); } catch (e) { el.innerHTML = `<p class="muted center-text">${esc(t('mapUnavailable'))}</p>`; return; }
+  if (!$('#map')) return;
+  const map = L.map(el, { zoomControl: true, attributionControl: true });
+  L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, attribution: '© OpenStreetMap' }).addTo(map);
+  const bounds = [];
+  r.people.forEach((p, i) => {
+    const color = COLORS[i % COLORS.length];
+    const latlngs = p.track.map(x => [x[1], x[2]]);
+    if (latlngs.length) {
+      L.polyline(latlngs, { color, weight: 4, opacity: 0.85 }).addTo(map);
+      L.circleMarker(latlngs[0], { radius: 6, color, fillColor: '#fff', fillOpacity: 1, weight: 3 }).addTo(map).bindTooltip(`${p.name}: ${hm(p.track[0][0])}`);
+      bounds.push(...latlngs);
+    }
+    p.stopList.forEach((s, j) => {
+      if (s.lat == null) return;
+      const icon = L.divIcon({ className: 'stop-pin', html: `<span style="background:${color}">${j + 1}</span>`, iconSize: [26, 26], iconAnchor: [13, 13] });
+      L.marker([s.lat, s.lng], { icon }).addTo(map).bindTooltip(`${esc(s.name)} · ${hm(s.arrivedAt)}`, { permanent: true, direction: 'top', offset: [0, -12], className: 'stop-label' });
+      bounds.push([s.lat, s.lng]);
+    });
+  });
+  if (bounds.length) map.fitBounds(bounds, { padding: [30, 30], maxZoom: 16 });
+  else { map.setView([48.5, 31.5], 6); el.insertAdjacentHTML('beforeend', `<div class="map-empty">${esc(t('noRoute'))}</div>`); }
+}
+
+// ---------- користувачі ----------
+async function renderUsers() {
+  rootEl.innerHTML = shell(`<div class="row between"><h1>${esc(t('users'))}</h1><button class="btn primary small" id="add-user">＋ ${esc(t('addUser'))}</button></div><div id="users"><div class="spinner"></div></div>`, 'users');
+  bindShell();
+  $('#add-user').addEventListener('click', () => editUser(null));
+  try {
+    const list = await call('listUsers');
+    $('#users').innerHTML = `<ul class="user-list">${list.map(u => `
+      <li class="card user ${u.active ? '' : 'off'}" data-email="${esc(u.email)}">
+        <div class="row between"><b>${esc(u.fullName || u.googleName || '—')}</b><span class="chip role-${u.role}">${esc(t('role_' + u.role))}</span></div>
+        <div class="muted small">${esc(u.email)} · ${esc(u.corporate ? t('corporate') : t('personal'))}</div>
+        <div class="small">${u.role === 'director' ? '🏙 ' + esc(u.cities.join(', ') || '—') : u.role === 'ambassador' ? '🏙 ' + esc(u.city || '—') : '🏙 ' + esc(t('allCities'))}
+          ${u.active ? '' : ` · <b class="bad-text">${esc(t('inactive'))}</b>`}</div>
+        <div class="muted small">${esc(t('lastLogin'))}: ${u.lastLoginAt ? new Date(u.lastLoginAt).toLocaleString() : esc(t('never'))}</div>
+      </li>`).join('')}</ul>`;
+    $$('.user[data-email]').forEach(li => li.addEventListener('click', () => editUser(list.find(x => x.email === li.dataset.email))));
+  } catch (e) { $('#users').innerHTML = `<div class="alert bad">${esc(errText(e))}</div>`; }
+}
+
+function editUser(u) {
+  const isNew = !u;
+  u = u || { email: '', fullName: '', city: '', role: 'ambassador', cities: [], active: true };
+  const cities = boot.settings.cities;
+  const roles = ['ambassador', 'director', 'admin'].concat(boot.user.role === 'superadmin' || u.role === 'superadmin' ? ['superadmin'] : []);
+  const m = modal({
+    title: isNew ? t('addUser') : t('editUser'),
+    body: `<form id="uf">
+      <div class="field"><label>${esc(t('email'))}</label><input name="email" type="email" required value="${esc(u.email)}" ${isNew ? '' : 'readonly'}></div>
+      <div class="field"><label>${esc(t('fullName'))}</label><input name="fullName" value="${esc(u.fullName || '')}"></div>
+      <div class="field"><label>${esc(t('role'))}</label><select name="role">${roles.map(r => `<option value="${r}" ${r === u.role ? 'selected' : ''}>${esc(t('role_' + r))}</option>`).join('')}</select></div>
+      <div class="field" data-for="ambassador"><label>${esc(t('city'))}</label><select name="city"><option value="">—</option>${cities.map(c => `<option ${c === u.city ? 'selected' : ''}>${esc(c)}</option>`).join('')}</select></div>
+      <div class="field" data-for="director"><label>${esc(t('directorCities'))}</label><div class="checks">${cities.map(c => `<label class="check"><input type="checkbox" name="cities" value="${esc(c)}" ${u.cities.includes(c) ? 'checked' : ''}> ${esc(c)}</label>`).join('')}</div></div>
+      <label class="check"><input type="checkbox" name="active" ${u.active ? 'checked' : ''}> ${esc(t('active'))}</label>
+    </form>`,
+    actions: [{ label: t('cancel') }, { label: t('save'), kind: 'primary', onClick: el => { submit(el); return false; } }]
+  });
+  const form = $('#uf', m.el);
+  const sync = () => { const r = form.role.value; $$('[data-for]', form).forEach(x => { x.hidden = x.dataset.for !== r; }); };
+  form.role.addEventListener('change', sync); sync();
+  async function submit() {
+    const f = new FormData(form);
+    try {
+      await call('saveUser', { isNew, email: f.get('email'), fullName: f.get('fullName'), role: f.get('role'), city: f.get('city'), cities: f.getAll('cities'), active: !!f.get('active') });
+      m.close(); toast(t('userSaved')); renderUsers();
+    } catch (e) { toast(errText(e), 'bad'); }
+  }
+}
+
+// ---------- неробочі періоди ----------
+async function renderHolidays() {
+  rootEl.innerHTML = shell(`<div class="row between"><h1>${esc(t('holidays'))}</h1><button class="btn primary small" id="add-h">＋ ${esc(t('addHoliday'))}</button></div><div id="hol"><div class="spinner"></div></div>`, 'holidays');
+  bindShell();
+  $('#add-h').addEventListener('click', () => editHoliday());
+  try {
+    const list = await call('listHolidays');
+    $('#hol').innerHTML = list.length ? `<ul class="user-list">${list.map(h => `
+      <li class="card"><div class="row between"><b>${esc(h.title)}</b><button class="btn ghost small" data-del="${esc(h.id)}">${esc(t('delete'))}</button></div>
+      <div>${esc(fmtDate(h.from, { day: 'numeric', month: 'short', year: 'numeric' }))} – ${esc(fmtDate(h.to, { day: 'numeric', month: 'short', year: 'numeric' }))}</div>
+      <div class="muted small">🏙 ${esc(h.cities.length ? h.cities.join(', ') : t('allCities'))}</div></li>`).join('')}</ul>` : `<p class="muted">${esc(t('noHolidays'))}</p>`;
+    $$('[data-del]').forEach(b => b.addEventListener('click', async () => {
+      if (!await confirmDialog(t('delete') + '?', list.find(x => x.id === b.dataset.del)?.title || '', t('delete'), t('cancel'), 'danger')) return;
+      try { await call('deleteHoliday', { id: b.dataset.del }); renderHolidays(); } catch (e) { toast(errText(e), 'bad'); }
+    }));
+  } catch (e) { $('#hol').innerHTML = `<div class="alert bad">${esc(errText(e))}</div>`; }
+}
+
+function editHoliday() {
+  const cities = boot.settings.cities;
+  const m = modal({
+    title: t('addHoliday'),
+    body: `<form id="hf">
+      <div class="field"><label>${esc(t('title'))}</label><input name="title" placeholder="${esc(t('holidayTitlePh'))}" required></div>
+      <div class="row gap"><div class="field grow"><label>${esc(t('from'))}</label><input type="date" name="from" required></div><div class="field grow"><label>${esc(t('to'))}</label><input type="date" name="to" required></div></div>
+      <div class="field"><label>${esc(t('citiesLabel'))}</label>
+        <label class="check"><input type="checkbox" id="all-c" checked> <b>${esc(t('allCities'))}</b></label>
+        <div class="checks" id="cl" hidden>${cities.map(c => `<label class="check"><input type="checkbox" name="cities" value="${esc(c)}"> ${esc(c)}</label>`).join('')}</div></div>
+    </form>`,
+    actions: [{ label: t('cancel') }, { label: t('save'), kind: 'primary', onClick: () => { submit(); return false; } }]
+  });
+  const form = $('#hf', m.el);
+  $('#all-c', m.el).addEventListener('change', e => { $('#cl', m.el).hidden = e.target.checked; });
+  async function submit() {
+    const f = new FormData(form);
+    try {
+      await call('saveHoliday', { title: f.get('title'), from: f.get('from'), to: f.get('to'), cities: $('#all-c', m.el).checked ? [] : f.getAll('cities') });
+      m.close(); renderHolidays();
+    } catch (e) { toast(errText(e), 'bad'); }
+  }
+}
+
+// ---------- налаштування ----------
+async function renderSettings() {
+  rootEl.innerHTML = shell(`<h1>${esc(t('settings'))}</h1><div id="st"><div class="spinner"></div></div>`, 'settings');
+  bindShell();
+  try {
+    const s = await call('getSettings');
+    $('#st').innerHTML = `<form id="sf" class="card">
+      <div class="field"><label>${esc(t('remindAfterHours'))}</label><input type="number" name="remindAfterHours" min="1" max="16" step="0.5" value="${esc(s.remindAfterHours)}"></div>
+      <div class="field"><label>${esc(t('startReminderTime'))}</label><input type="time" name="startReminderTime" value="${esc(s.startReminderTime)}"></div>
+      <div class="field"><label>${esc(t('autoCloseTime'))}</label><input type="time" name="autoCloseTime" value="${esc(s.autoCloseTime)}"></div>
+      <div class="field"><label>${esc(t('corporateDomains'))}</label><input name="corporateDomains" placeholder="company.ua" value="${esc(s.corporateDomains)}"><p class="muted small">${esc(t('corporateDomainsHint'))}</p></div>
+      <label class="check"><input type="checkbox" name="emailReminders" ${s.emailReminders ? 'checked' : ''}> ${esc(t('emailReminders'))}</label>
+      <div class="field"><label>${esc(t('citiesList'))}</label><textarea name="cities" rows="8">${esc(s.cities.join('\n'))}</textarea></div>
+      <button class="btn primary" type="submit">${esc(t('save'))}</button>
+    </form>
+    <div class="stack">
+      ${s.spreadsheetUrl ? `<a class="btn ghost" target="_blank" rel="noopener" href="${esc(s.spreadsheetUrl)}">📊 ${esc(t('openSheet'))}</a>` : ''}
+      ${s.driveUrl ? `<a class="btn ghost" target="_blank" rel="noopener" href="${esc(s.driveUrl)}">📁 ${esc(t('openDrive'))}</a>` : ''}
+    </div>`;
+    $('#sf').addEventListener('submit', async ev => {
+      ev.preventDefault();
+      const f = new FormData(ev.target);
+      try {
+        const ns = await call('saveSettings', {
+          remindAfterHours: f.get('remindAfterHours'), startReminderTime: f.get('startReminderTime'), autoCloseTime: f.get('autoCloseTime'),
+          corporateDomains: f.get('corporateDomains'), emailReminders: !!f.get('emailReminders'),
+          cities: String(f.get('cities')).split('\n').map(x => x.trim()).filter(Boolean)
+        });
+        boot.settings.cities = ns.cities;
+        state.boot = await call('bootstrap'); boot = state.boot;
+        toast(t('settingsSaved'));
+      } catch (e) { toast(errText(e), 'bad'); }
+    });
+  } catch (e) { $('#st').innerHTML = `<div class="alert bad">${esc(errText(e))}</div>`; }
+}
+
+// ---------- журнал входів ----------
+async function renderLogins() {
+  rootEl.innerHTML = shell(`<h1>${esc(t('logins'))}</h1><div id="lg"><div class="spinner"></div></div>`, 'logins');
+  bindShell();
+  try {
+    const rows = await call('listLogins', { limit: 300 });
+    $('#lg').innerHTML = `<div class="table-wrap"><table class="tbl"><thead><tr><th>⏱</th><th></th><th>${esc(t('email'))}</th><th>${esc(t('fullName'))}</th><th>${esc(t('city'))}</th><th>${esc(t('device'))}</th></tr></thead>
+      <tbody>${rows.map(r => `<tr><td>${esc(new Date(r.at).toLocaleString())}</td><td>${esc(t('ev_' + r.event))}</td><td>${esc(r.email)}<br><span class="muted small">${esc(r.corporate ? t('corporate') : t('personal'))}</span></td>
+        <td>${esc(r.fullName || r.googleName)}</td><td>${esc(r.city)}</td><td class="small">${esc(r.device)}</td></tr>`).join('')}</tbody></table></div>`;
+  } catch (e) { $('#lg').innerHTML = `<div class="alert bad">${esc(errText(e))}</div>`; }
+}
+
+// ---------- маршрутизація ----------
+function draw() {
+  const h = location.hash || '#/feed';
+  const m = h.match(/^#\/day\/(\d{4}-\d{2}-\d{2})$/);
+  if (m) return renderDay(m[1]);
+  if (isAdmin()) {
+    if (h === '#/users') return renderUsers();
+    if (h === '#/holidays') return renderHolidays();
+    if (h === '#/settings') return renderSettings();
+    if (h === '#/logins') return renderLogins();
+  }
+  return renderFeed();
+}
+
+export function render(el, b) { rootEl = el; boot = b; draw(); }

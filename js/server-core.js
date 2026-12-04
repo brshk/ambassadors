@@ -1,0 +1,647 @@
+/*
+ * Серверне ядро застосунку амбасадорів.
+ * Один і той самий код працює:
+ *   - у Google Apps Script (бекенд на Google Таблиці + Google Диск), файл backend/Code.gs;
+ *   - у браузері в демо-режимі (дані в localStorage).
+ * Сховище, перевірку Google-токена, файли й час дає адаптер `env`.
+ * Без ES-модулів: файл має виконуватися і в Apps Script.
+ */
+var AppCore = (function () {
+  'use strict';
+
+  var TABLES = {
+    users:     { sheet: 'Користувачі',      key: 'email', cols: ['email', 'fullName', 'googleName', 'city', 'role', 'cities', 'active', 'corporate', 'consentAt', 'lang', 'createdAt', 'createdBy', 'lastLoginAt'] },
+    logins:    { sheet: 'Входи',            key: null,    cols: ['at', 'event', 'email', 'googleName', 'fullName', 'city', 'role', 'corporate', 'hd', 'device'] },
+    sessions:  { sheet: 'Сесії',            key: 'token', cols: ['token', 'email', 'createdAt', 'lastSeenAt', 'device', 'revoked'] },
+    shifts:    { sheet: 'Зміни',            key: 'id',    cols: ['id', 'email', 'city', 'date', 'startedAt', 'endedAt', 'pauses', 'distanceM', 'autoClosed', 'trackingGaps', 'lastPointAt', 'reminded', 'updatedAt'] },
+    track:     { sheet: 'Трек',             key: 'key',   cols: ['key', 'shiftId', 'seq', 'points'] },
+    stops:     { sheet: 'Зупинки',          key: 'id',    cols: ['id', 'shiftId', 'email', 'city', 'date', 'name', 'arrivedAt', 'leftAt', 'lat', 'lng', 'updatedAt'] },
+    files:     { sheet: 'Файли',            key: 'id',    cols: ['id', 'stopId', 'kind', 'name', 'mime', 'size', 'driveId', 'createdAt'] },
+    daysOff:   { sheet: 'Вихідні',          key: 'key',   cols: ['key', 'email', 'date', 'reason', 'at'] },
+    holidays:  { sheet: 'Неробочі періоди', key: 'id',    cols: ['id', 'from', 'to', 'title', 'cities', 'createdBy'] },
+    overrides: { sheet: 'Ручні статуси',    key: 'key',   cols: ['key', 'email', 'date', 'status', 'by', 'at'] },
+    settings:  { sheet: 'Налаштування',     key: 'key',   cols: ['key', 'value'] }
+  };
+
+  // 12 міст проєкту; адміністратор може змінити список у налаштуваннях.
+  var DEFAULT_SETTINGS = {
+    cities: JSON.stringify(['Кривий Ріг', 'Кам’янське', 'Івано-Франківськ', 'Тернопіль', 'Кременчук', 'Кропивницький', 'Біла Церква', 'Суми', 'Олександрія', 'Ірпінь', 'Бровари', 'Мукачево']),
+    remindAfterHours: '5',
+    startReminderTime: '10:00',
+    autoCloseTime: '20:00',
+    corporateDomains: 'itstep.org',
+    emailReminders: '0'
+  };
+
+  var ROLES = ['ambassador', 'director', 'admin', 'superadmin'];
+  var DAY_STATUSES = ['worked', 'dayoff', 'holiday', 'missed'];
+  var PAUSE_REASONS = ['alert', 'personal', 'tech', 'other'];
+
+  // ---------- helpers ----------
+  function AppError(code, message) { var e = new Error(message || code); e.code = code; return e; }
+  function truthy(v) { return v === true || v === '1' || v === 'true' || v === 'TRUE'; }
+  function J(v, d) { if (v === null || v === undefined || v === '') return d; if (typeof v !== 'string') return v; try { return JSON.parse(v); } catch (e) { return d; } }
+  function str(v) { if (v === null || v === undefined) return ''; if (typeof v === 'boolean') return v ? '1' : ''; if (typeof v === 'object') return JSON.stringify(v); return String(v); }
+  function clean(s, max) { return String(s === null || s === undefined ? '' : s).replace(/\s+/g, ' ').trim().slice(0, max || 200); }
+  function isYmd(s) { return /^\d{4}-\d{2}-\d{2}$/.test(String(s || '')); }
+  function isHm(s) { return /^\d{2}:\d{2}$/.test(String(s || '')); }
+  function addDays(ymd, n) { var d = new Date(ymd + 'T12:00:00Z'); d.setUTCDate(d.getUTCDate() + n); return d.toISOString().slice(0, 10); }
+  function weekday(ymd) { return new Date(ymd + 'T12:00:00Z').getUTCDay(); }
+  function isWeekend(ymd) { var w = weekday(ymd); return w === 0 || w === 6; }
+  function ms(iso) { var t = Date.parse(iso); return isNaN(t) ? 0 : t; }
+  function validIso(s) { return s && !isNaN(Date.parse(s)) ? new Date(Date.parse(s)).toISOString() : ''; }
+
+  // ---------- context: кеш таблиць у межах одного запиту ----------
+  function Ctx(env) { this.env = env; this.store = env.store; this._all = {}; this._map = {}; }
+  Ctx.prototype.all = function (t) { if (!this._all[t]) this._all[t] = this.store.all(t); return this._all[t]; };
+  Ctx.prototype.map = function (t) {
+    if (!this._map[t]) { var k = TABLES[t].key, m = {}; this.all(t).forEach(function (r) { m[r[k]] = r; }); this._map[t] = m; }
+    return this._map[t];
+  };
+  Ctx.prototype.get = function (t, key) { return this.map(t)[key] || null; };
+  Ctx.prototype.norm = function (t, obj) { var o = {}; TABLES[t].cols.forEach(function (c) { o[c] = str(obj[c]); }); return o; };
+  Ctx.prototype.put = function (t, obj) {
+    var o = this.norm(t, obj); this.store.upsert(t, o);
+    var k = TABLES[t].key, ex = this._map[t] && this._map[t][o[k]];
+    if (ex) { for (var c in o) ex[c] = o[c]; }
+    else { delete this._all[t]; delete this._map[t]; }
+    return o;
+  };
+  Ctx.prototype.add = function (t, obj) { this.store.append(t, this.norm(t, obj)); delete this._all[t]; delete this._map[t]; };
+  Ctx.prototype.del = function (t, key) { this.store.remove(t, key); delete this._all[t]; delete this._map[t]; };
+  Ctx.prototype.where = function (t, col, values) {
+    if (this.store.where) return this.store.where(t, col, values);
+    var set = {}; values.forEach(function (v) { set[v] = 1; });
+    return this.all(t).filter(function (r) { return set[r[col]]; });
+  };
+  Ctx.prototype.nowIso = function () { return this.env.now().toISOString(); };
+  Ctx.prototype.today = function () { return this.env.ymd(this.env.now()); };
+  Ctx.prototype.nowHm = function () { return this.env.hm(this.env.now()); };
+
+  function settings(ctx) {
+    if (ctx._settings) return ctx._settings;
+    var s = {}; for (var k in DEFAULT_SETTINGS) s[k] = DEFAULT_SETTINGS[k];
+    ctx.all('settings').forEach(function (r) { if (r.key) s[r.key] = r.value; });
+    ctx._settings = s; return s;
+  }
+  function cityList(ctx) { return J(settings(ctx).cities, []); }
+  function publicSettings(ctx) {
+    var s = settings(ctx);
+    return { cities: cityList(ctx), remindAfterHours: +s.remindAfterHours || 5, startReminderTime: s.startReminderTime, autoCloseTime: s.autoCloseTime };
+  }
+
+  // ---------- users / roles ----------
+  function isAdmin(u) { return u && (u.role === 'admin' || u.role === 'superadmin'); }
+  function displayName(u) { return (u && (u.fullName || u.googleName || u.email)) || ''; }
+  function publicUser(u) {
+    return {
+      email: u.email, fullName: u.fullName, googleName: u.googleName, name: displayName(u), city: u.city, role: u.role,
+      cities: J(u.cities, []), active: truthy(u.active), corporate: truthy(u.corporate), consent: !!u.consentAt,
+      lang: u.lang || '', createdAt: u.createdAt, lastLoginAt: u.lastLoginAt
+    };
+  }
+  function needsProfile(u) { return !u.fullName || (u.role === 'ambassador' && (!u.city || !u.consentAt)); }
+  function isCorporate(ctx, email, hd) {
+    var domain = email.split('@')[1] || '';
+    var list = String(settings(ctx).corporateDomains || '').toLowerCase().split(/[\s,;]+/).filter(Boolean);
+    if (list.length) return list.indexOf(domain) >= 0;
+    return !!hd; // акаунт Google Workspace
+  }
+  function isSuperEmail(ctx, email) { return (ctx.env.superadmins || []).map(function (e) { return String(e).toLowerCase().trim(); }).indexOf(email) >= 0; }
+  function allowedCities(ctx, u) {
+    if (isAdmin(u)) return cityList(ctx);
+    if (u.role === 'director') return J(u.cities, []);
+    return u.city ? [u.city] : [];
+  }
+  function assertCity(ctx, u, city) {
+    if (!city) throw AppError('bad_request', 'city');
+    if (allowedCities(ctx, u).indexOf(city) < 0 && !isAdmin(u)) throw AppError('forbidden');
+  }
+
+  // ---------- auth ----------
+  function auth(ctx, token) {
+    if (!token) throw AppError('auth');
+    var s = ctx.get('sessions', token);
+    if (!s || truthy(s.revoked)) throw AppError('auth');
+    var now = ctx.env.now().getTime();
+    if (now - ms(s.createdAt) > 180 * 864e5) throw AppError('auth');
+    var u = ctx.get('users', s.email);
+    if (!u) throw AppError('auth');
+    if (!truthy(u.active)) throw AppError('inactive');
+    if (now - ms(s.lastSeenAt) > 10 * 60000) { s.lastSeenAt = ctx.nowIso(); ctx.put('sessions', s); }
+    return { user: u, session: s };
+  }
+
+  function logEvent(ctx, event, u, extra, device) {
+    extra = extra || {};
+    ctx.add('logins', {
+      at: ctx.nowIso(), event: event, email: u.email, googleName: u.googleName || extra.googleName || '', fullName: u.fullName || '',
+      city: u.city || '', role: u.role || '', corporate: u.corporate, hd: extra.hd || '', device: clean(device, 180)
+    });
+  }
+
+  function login(ctx, p, _u, _s, req) {
+    var info = ctx.env.verifyIdToken(p.idToken);
+    if (!info || !info.email) throw AppError('auth', 'Google token');
+    var email = String(info.email).toLowerCase().trim();
+    var now = ctx.nowIso();
+    var corporate = isCorporate(ctx, email, info.hd);
+    var u = ctx.get('users', email);
+    if (!u) {
+      u = {
+        email: email, fullName: corporate ? clean(info.name, 120) : '', googleName: clean(info.name, 120), city: '',
+        role: 'ambassador', cities: '[]', active: '1', corporate: corporate ? '1' : '', consentAt: '', lang: '',
+        createdAt: now, createdBy: 'self', lastLoginAt: ''
+      };
+    } else {
+      u = JSON.parse(JSON.stringify(u));
+      if (!u.fullName && corporate && info.name) u.fullName = clean(info.name, 120);
+    }
+    if (isSuperEmail(ctx, email)) { u.role = 'superadmin'; u.active = '1'; }
+    u.googleName = clean(info.name, 120) || u.googleName;
+    u.corporate = corporate ? '1' : '';
+    if (!truthy(u.active)) {
+      logEvent(ctx, 'blocked', u, { hd: info.hd }, req.device);
+      throw AppError('inactive');
+    }
+    u.lastLoginAt = now;
+    ctx.put('users', u);
+    var token = ctx.env.uuid() + ctx.env.uuid().replace(/-/g, '');
+    ctx.add('sessions', { token: token, email: email, createdAt: now, lastSeenAt: now, device: clean(req.device, 180), revoked: '' });
+    logEvent(ctx, 'login', u, { hd: info.hd }, req.device);
+    return { token: token, user: publicUser(u), needsProfile: needsProfile(u) };
+  }
+
+  function logout(ctx, p, u, s, req) {
+    s.revoked = '1'; ctx.put('sessions', s);
+    logEvent(ctx, 'logout', u, {}, req.device);
+    return true;
+  }
+
+  function saveProfile(ctx, p, u, s, req) {
+    var fullName = clean(p.fullName, 120);
+    if (fullName.length < 3) throw AppError('bad_request', 'fullName');
+    var city = clean(p.city, 80);
+    if (u.role === 'ambassador') {
+      if (cityList(ctx).indexOf(city) < 0) throw AppError('bad_request', 'city');
+      if (!p.consent && !u.consentAt) throw AppError('bad_request', 'consent');
+    }
+    var nu = JSON.parse(JSON.stringify(u));
+    nu.fullName = fullName;
+    if (city) nu.city = city;
+    if (p.consent && !nu.consentAt) nu.consentAt = ctx.nowIso();
+    if (p.lang === 'uk' || p.lang === 'ru') nu.lang = p.lang;
+    ctx.put('users', nu);
+    logEvent(ctx, 'profile', nu, {}, req.device);
+    return { user: publicUser(nu), needsProfile: needsProfile(nu) };
+  }
+
+  function setLang(ctx, p, u) {
+    if (p.lang !== 'uk' && p.lang !== 'ru') throw AppError('bad_request');
+    var nu = JSON.parse(JSON.stringify(u)); nu.lang = p.lang; ctx.put('users', nu); return true;
+  }
+
+  // ---------- shifts ----------
+  function workedMs(sh, nowMs) {
+    var st = ms(sh.startedAt); if (!st) return 0;
+    var en = sh.endedAt ? ms(sh.endedAt) : nowMs;
+    var paused = pausedMs(sh, en);
+    return Math.max(0, en - st - paused);
+  }
+  function pausedMs(sh, endMs) {
+    return J(sh.pauses, []).reduce(function (a, x) {
+      var f = ms(x.from), t = x.to ? ms(x.to) : endMs; return a + Math.max(0, t - f);
+    }, 0);
+  }
+  function cleanPauses(list) {
+    return (Array.isArray(list) ? list : []).slice(0, 50).map(function (x) {
+      return { from: validIso(x.from), to: validIso(x.to), reason: PAUSE_REASONS.indexOf(x.reason) >= 0 ? x.reason : 'other', comment: clean(x.comment, 300) };
+    }).filter(function (x) { return x.from; });
+  }
+
+  function syncShift(ctx, p, u) {
+    var id = clean(p.id, 64); if (!id) throw AppError('bad_request', 'id');
+    var startedAt = validIso(p.startedAt); if (!startedAt) throw AppError('bad_request', 'startedAt');
+    var ex = ctx.get('shifts', id);
+    if (ex && ex.email !== u.email) throw AppError('forbidden');
+    var sh = ex ? JSON.parse(JSON.stringify(ex)) : { id: id, email: u.email, city: u.city, date: ctx.env.ymd(new Date(startedAt)), autoClosed: '', reminded: '' };
+    var serverClosed = ex && truthy(ex.autoClosed) && ex.endedAt;
+    sh.startedAt = startedAt;
+    sh.pauses = cleanPauses(p.pauses);
+    sh.distanceM = Math.max(0, Math.round(+p.distanceM || 0));
+    sh.trackingGaps = Math.max(0, Math.round(+p.trackingGaps || 0));
+    sh.lastPointAt = validIso(p.lastPointAt) || sh.lastPointAt || '';
+    if (serverClosed && !p.endedAt) {
+      // система вже закрила зміну: клієнт має її завершити в себе
+    } else {
+      sh.endedAt = validIso(p.endedAt);
+      if (sh.endedAt && !serverClosed) sh.autoClosed = '';
+    }
+    if (p.reminded) sh.reminded = '1';
+    sh.updatedAt = ctx.nowIso();
+    ctx.put('shifts', sh);
+    return { id: sh.id, endedAt: sh.endedAt || '', autoClosed: truthy(sh.autoClosed) };
+  }
+
+  function ownShift(ctx, u, shiftId) {
+    var sh = ctx.get('shifts', shiftId);
+    if (!sh) throw AppError('retry', 'shift not synced yet');
+    if (sh.email !== u.email) throw AppError('forbidden');
+    return sh;
+  }
+
+  function addTrack(ctx, p, u) {
+    var sh = ownShift(ctx, u, clean(p.shiftId, 64));
+    var seq = Math.max(0, Math.round(+p.seq || 0));
+    var pts = (Array.isArray(p.points) ? p.points : []).slice(0, 2000).map(function (x) {
+      return [Math.round(+x[0]) || 0, Math.round(+x[1] * 1e5) / 1e5, Math.round(+x[2] * 1e5) / 1e5, Math.round(+x[3] || 0)];
+    }).filter(function (x) { return x[0] && isFinite(x[1]) && isFinite(x[2]) && Math.abs(x[1]) <= 90 && Math.abs(x[2]) <= 180; });
+    ctx.put('track', { key: sh.id + '#' + seq, shiftId: sh.id, seq: seq, points: pts });
+    return true;
+  }
+
+  function syncStop(ctx, p, u) {
+    var id = clean(p.id, 64); if (!id) throw AppError('bad_request', 'id');
+    var sh = ownShift(ctx, u, clean(p.shiftId, 64));
+    var name = clean(p.name, 150); if (!name) throw AppError('bad_request', 'name');
+    var ex = ctx.get('stops', id);
+    if (ex && ex.email !== u.email) throw AppError('forbidden');
+    ctx.put('stops', {
+      id: id, shiftId: sh.id, email: u.email, city: sh.city, date: sh.date, name: name,
+      arrivedAt: validIso(p.arrivedAt), leftAt: validIso(p.leftAt),
+      lat: isFinite(+p.lat) && p.lat !== null && p.lat !== '' ? +p.lat : '', lng: isFinite(+p.lng) && p.lng !== null && p.lng !== '' ? +p.lng : '',
+      updatedAt: ctx.nowIso()
+    });
+    return true;
+  }
+
+  function uploadFile(ctx, p, u) {
+    var id = clean(p.id, 64); if (!id) throw AppError('bad_request', 'id');
+    if (ctx.get('files', id)) return { id: id, duplicate: true };
+    var st = ctx.get('stops', clean(p.stopId, 64));
+    if (!st) throw AppError('retry', 'stop not synced yet');
+    if (st.email !== u.email) throw AppError('forbidden');
+    var kind = p.kind === 'audio' ? 'audio' : 'photo';
+    var mime = clean(p.mime, 80) || (kind === 'audio' ? 'audio/webm' : 'image/jpeg');
+    if (!p.data) throw AppError('bad_request', 'data');
+    var size = Math.round(String(p.data).length * 3 / 4);
+    if (size > 40 * 1024 * 1024) throw AppError('too_large');
+    var t = ctx.env.hm(new Date(ms(st.arrivedAt) || Date.now())).replace(':', '-');
+    var base = (t + ' ' + st.name + ' ' + (kind === 'audio' ? 'аудіо' : 'фото') + ' ' + id.slice(0, 4)).replace(/[\\\/:*?"<>|]/g, '_');
+    var ext = clean(p.name, 120).split('.').pop();
+    if (!ext || ext.length > 5) ext = kind === 'audio' ? (mime.indexOf('mp4') >= 0 ? 'm4a' : 'webm') : 'jpg';
+    var fileName = base + '.' + ext;
+    var driveId = ctx.env.saveFile({ path: [st.city, st.date, displayName(u)], name: fileName, mime: mime, base64: p.data });
+    ctx.put('files', { id: id, stopId: st.id, kind: kind, name: fileName, mime: mime, size: size, driveId: driveId, createdAt: ctx.nowIso() });
+    return { id: id };
+  }
+
+  function getFile(ctx, p, u) {
+    var f = ctx.get('files', clean(p.id, 64)); if (!f) throw AppError('not_found');
+    var st = ctx.get('stops', f.stopId); if (!st) throw AppError('not_found');
+    if (u.role === 'ambassador') { if (st.email !== u.email) throw AppError('forbidden'); }
+    else assertCity(ctx, u, st.city);
+    var data = ctx.env.readFile(f.driveId);
+    if (!data) throw AppError('not_found');
+    return { id: f.id, mime: f.mime, name: f.name, base64: data };
+  }
+
+  function setDayOff(ctx, p, u) {
+    if (!isYmd(p.date)) throw AppError('bad_request', 'date');
+    var key = u.email + '|' + p.date;
+    if (p.cancel) { if (ctx.get('daysOff', key)) ctx.del('daysOff', key); return true; }
+    ctx.put('daysOff', { key: key, email: u.email, date: p.date, reason: clean(p.reason, 300), at: ctx.nowIso() });
+    return true;
+  }
+
+  // ---------- day statuses ----------
+  function holidayIn(list, date) {
+    for (var i = 0; i < list.length; i++) if (list[i].from <= date && list[i].to >= date) return list[i];
+    return null;
+  }
+  function cityHolidays(ctx, city, from, to) {
+    return ctx.all('holidays').filter(function (h) {
+      var cs = J(h.cities, []);
+      return h.to >= from && h.from <= to && (!cs.length || cs.indexOf(city) >= 0);
+    });
+  }
+
+  function buildIndex(ctx, city, from, to, email) {
+    var ix = { shifts: {}, stops: {}, overrides: {}, daysOff: {}, emails: {}, holidays: cityHolidays(ctx, city, from, to) };
+    function inRange(r) { return r.date >= from && r.date <= to && (!email || r.email === email); }
+    ctx.all('shifts').forEach(function (s) {
+      if (!inRange(s) || (city && s.city !== city)) return;
+      var k = s.email + '|' + s.date; (ix.shifts[k] = ix.shifts[k] || []).push(s); ix.emails[s.email] = 1;
+    });
+    ctx.all('stops').forEach(function (s) {
+      if (!inRange(s) || (city && s.city !== city)) return;
+      var k = s.email + '|' + s.date; (ix.stops[k] = ix.stops[k] || []).push(s);
+    });
+    ctx.all('overrides').forEach(function (o) { if (inRange(o)) ix.overrides[o.key] = o; });
+    ctx.all('daysOff').forEach(function (o) { if (inRange(o)) ix.daysOff[o.key] = o; });
+    return ix;
+  }
+
+  function statusOf(ctx, ix, u, date) {
+    var today = ctx.today(), nowHm = ctx.nowHm(), nowMs = ctx.env.now().getTime();
+    var k = u.email + '|' + date, sh = ix.shifts[k] || [], ov = ix.overrides[k], off = ix.daysOff[k], hol = holidayIn(ix.holidays, date);
+    var r = { email: u.email, name: displayName(u), status: '', flags: [], reason: '', workedMs: 0, pausedMs: 0, distanceM: 0, stops: (ix.stops[k] || []).length };
+    function flag(f) { if (r.flags.indexOf(f) < 0) r.flags.push(f); }
+    var open = false;
+    sh.forEach(function (s) {
+      r.workedMs += workedMs(s, nowMs);
+      r.pausedMs += pausedMs(s, s.endedAt ? ms(s.endedAt) : nowMs);
+      r.distanceM += +s.distanceM || 0;
+      if (J(s.pauses, []).length) flag('paused');
+      if (truthy(s.autoClosed)) flag('auto');
+      if (+s.trackingGaps > 0) flag('gap');
+      if (!s.endedAt) open = true;
+    });
+    if (ov) { r.status = ov.status; flag('manual'); }
+    else if (sh.length) r.status = open ? 'active' : 'worked';
+    else if (hol) { r.status = 'holiday'; r.reason = hol.title; }
+    else if (off) { r.status = 'dayoff'; r.reason = off.reason; }
+    else if (isWeekend(date)) r.status = 'weekend';
+    else if (u.createdAt && date < ctx.env.ymd(new Date(ms(u.createdAt)))) r.status = 'none';
+    else if (date < today || (date === today && nowHm >= settings(ctx).autoCloseTime)) r.status = 'missed';
+    else if (date > today) r.status = 'future';
+    else r.status = 'pending';
+    if (open && r.status !== 'active' && r.status !== 'worked') flag('open');
+    return r;
+  }
+
+  function cityPeople(ctx, city, ix) {
+    var list = ctx.all('users').filter(function (u) { return u.role === 'ambassador' && u.city === city && (truthy(u.active) || ix.emails[u.email]); });
+    Object.keys(ix.emails).forEach(function (e) {
+      if (!list.some(function (u) { return u.email === e; })) { var u = ctx.get('users', e); if (u) list.push(u); }
+    });
+    return list.sort(function (a, b) { return displayName(a).localeCompare(displayName(b)); });
+  }
+
+  function rangeArgs(ctx, p) {
+    var to = isYmd(p.to) ? p.to : ctx.today();
+    var from = isYmd(p.from) ? p.from : addDays(to, -20);
+    if (from > to) throw AppError('bad_request', 'range');
+    if (addDays(from, 92) < to) from = addDays(to, -92);
+    return { from: from, to: to };
+  }
+
+  function feed(ctx, p, u) {
+    var rg = rangeArgs(ctx, p), city, people, ix;
+    if (u.role === 'ambassador') {
+      city = u.city; ix = buildIndex(ctx, null, rg.from, rg.to, u.email); people = [u];
+    } else {
+      city = clean(p.city, 80); assertCity(ctx, u, city);
+      ix = buildIndex(ctx, city, rg.from, rg.to, null); people = cityPeople(ctx, city, ix);
+    }
+    var days = [];
+    for (var d = rg.to; d >= rg.from; d = addDays(d, -1)) {
+      var hol = holidayIn(ix.holidays, d);
+      days.push({ date: d, weekend: isWeekend(d), holiday: hol ? hol.title : '', people: people.map(function (pu) { return statusOf(ctx, ix, pu, d); }) });
+    }
+    return { city: city, from: rg.from, to: rg.to, days: days, people: people.map(function (x) { return { email: x.email, name: displayName(x) }; }) };
+  }
+
+  function shiftView(sh, nowMs) {
+    var end = sh.endedAt ? ms(sh.endedAt) : nowMs;
+    return {
+      id: sh.id, startedAt: sh.startedAt, endedAt: sh.endedAt, pauses: J(sh.pauses, []), distanceM: +sh.distanceM || 0,
+      workedMs: workedMs(sh, nowMs), pausedMs: pausedMs(sh, end), autoClosed: truthy(sh.autoClosed), trackingGaps: +sh.trackingGaps || 0
+    };
+  }
+
+  function day(ctx, p, u) {
+    if (!isYmd(p.date)) throw AppError('bad_request', 'date');
+    var date = p.date, city, people, ix;
+    if (u.role === 'ambassador') {
+      city = u.city; ix = buildIndex(ctx, null, date, date, u.email); people = [u];
+    } else {
+      city = clean(p.city, 80); assertCity(ctx, u, city);
+      ix = buildIndex(ctx, city, date, date, null); people = cityPeople(ctx, city, ix);
+      if (p.email) people = people.filter(function (x) { return x.email === p.email; });
+    }
+    var nowMs = ctx.env.now().getTime();
+    var shiftIds = [];
+    people.forEach(function (pu) { (ix.shifts[pu.email + '|' + date] || []).forEach(function (s) { shiftIds.push(s.id); }); });
+    var trackRows = shiftIds.length ? ctx.where('track', 'shiftId', shiftIds) : [];
+    var stopIds = [];
+    people.forEach(function (pu) { (ix.stops[pu.email + '|' + date] || []).forEach(function (s) { stopIds.push(s.id); }); });
+    var fileRows = stopIds.length ? ctx.where('files', 'stopId', stopIds) : [];
+    var hol = holidayIn(ix.holidays, date);
+    return {
+      city: city, date: date, holiday: hol ? hol.title : '', canEdit: isAdmin(u),
+      people: people.map(function (pu) {
+        var k = pu.email + '|' + date, shs = (ix.shifts[k] || []).slice().sort(function (a, b) { return ms(a.startedAt) - ms(b.startedAt); });
+        var ids = shs.map(function (s) { return s.id; });
+        var track = [];
+        trackRows.filter(function (r) { return ids.indexOf(r.shiftId) >= 0; })
+          .sort(function (a, b) { return ids.indexOf(a.shiftId) - ids.indexOf(b.shiftId) || (+a.seq - +b.seq); })
+          .forEach(function (r) { track = track.concat(J(r.points, [])); });
+        var stops = (ix.stops[k] || []).slice().sort(function (a, b) { return ms(a.arrivedAt) - ms(b.arrivedAt); }).map(function (s) {
+          return {
+            id: s.id, name: s.name, arrivedAt: s.arrivedAt, leftAt: s.leftAt, lat: s.lat === '' ? null : +s.lat, lng: s.lng === '' ? null : +s.lng,
+            files: fileRows.filter(function (f) { return f.stopId === s.id; }).map(function (f) { return { id: f.id, kind: f.kind, name: f.name, mime: f.mime, size: +f.size || 0 }; })
+          };
+        });
+        var st = statusOf(ctx, ix, pu, date);
+        var off = ix.daysOff[k];
+        st.dayOffReason = off ? off.reason : '';
+        st.shifts = shs.map(function (s) { return shiftView(s, nowMs); });
+        st.track = track;
+        st.stopList = stops;
+        return st;
+      })
+    };
+  }
+
+  function bootstrap(ctx, p, u) {
+    var out = {
+      user: publicUser(u), needsProfile: needsProfile(u), settings: publicSettings(ctx), today: ctx.today(), now: ctx.nowIso(),
+      demo: !!ctx.env.demo, spreadsheetUrl: isAdmin(u) ? (ctx.env.spreadsheetUrl || '') : '', allowedCities: allowedCities(ctx, u)
+    };
+    if (u.role === 'ambassador' && u.city) {
+      var today = out.today;
+      var ix = buildIndex(ctx, null, today, today, u.email);
+      ix.holidays = cityHolidays(ctx, u.city, today, today);
+      out.todayStatus = statusOf(ctx, ix, u, today);
+      var open = ctx.all('shifts').filter(function (s) { return s.email === u.email && !s.endedAt; });
+      out.openShift = open.length ? shiftView(open[open.length - 1], ctx.env.now().getTime()) : null;
+      var closed = ctx.all('shifts').filter(function (s) { return s.email === u.email && truthy(s.autoClosed); });
+      out.autoClosedIds = closed.slice(-5).map(function (s) { return s.id; });
+    }
+    return out;
+  }
+
+  // ---------- admin ----------
+  function listUsers(ctx) {
+    return ctx.all('users').map(publicUser).sort(function (a, b) {
+      return ROLES.indexOf(b.role) - ROLES.indexOf(a.role) || String(a.city).localeCompare(String(b.city)) || a.name.localeCompare(b.name);
+    });
+  }
+
+  function saveUser(ctx, p, u) {
+    var email = clean(p.email, 120).toLowerCase();
+    if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) throw AppError('bad_request', 'email');
+    var role = ROLES.indexOf(p.role) >= 0 ? p.role : 'ambassador';
+    var ex = ctx.get('users', email);
+    if (p.isNew && ex) throw AppError('exists');
+    if (!p.isNew && !ex) throw AppError('not_found');
+    if ((role === 'superadmin' || (ex && ex.role === 'superadmin')) && u.role !== 'superadmin') throw AppError('forbidden');
+    if (email === u.email && (role !== u.role || p.active === false)) throw AppError('self_edit');
+    var cities = cityList(ctx);
+    var nu = ex ? JSON.parse(JSON.stringify(ex)) : {
+      email: email, googleName: '', corporate: isCorporate(ctx, email, '') ? '1' : '', consentAt: '', lang: '', createdAt: ctx.nowIso(), createdBy: u.email, lastLoginAt: ''
+    };
+    nu.fullName = clean(p.fullName, 120);
+    nu.city = cities.indexOf(p.city) >= 0 ? p.city : '';
+    nu.role = role;
+    nu.cities = (Array.isArray(p.cities) ? p.cities : []).filter(function (c) { return cities.indexOf(c) >= 0; });
+    nu.active = p.active === false ? '' : '1';
+    if (isSuperEmail(ctx, email)) { nu.role = 'superadmin'; nu.active = '1'; }
+    ctx.put('users', nu);
+    if (!truthy(nu.active)) {
+      ctx.all('sessions').filter(function (s) { return s.email === email && !truthy(s.revoked); }).forEach(function (s) { s.revoked = '1'; ctx.put('sessions', s); });
+    }
+    return publicUser(nu);
+  }
+
+  function listHolidays(ctx) {
+    return ctx.all('holidays').map(function (h) { return { id: h.id, from: h.from, to: h.to, title: h.title, cities: J(h.cities, []) }; })
+      .sort(function (a, b) { return a.from < b.from ? 1 : -1; });
+  }
+  function saveHoliday(ctx, p, u) {
+    if (!isYmd(p.from) || !isYmd(p.to) || p.from > p.to) throw AppError('bad_request', 'dates');
+    var cities = cityList(ctx);
+    var h = { id: clean(p.id, 64) || ctx.env.uuid(), from: p.from, to: p.to, title: clean(p.title, 120) || '—',
+      cities: (Array.isArray(p.cities) ? p.cities : []).filter(function (c) { return cities.indexOf(c) >= 0; }), createdBy: u.email };
+    ctx.put('holidays', h);
+    return true;
+  }
+  function deleteHoliday(ctx, p) { if (ctx.get('holidays', p.id)) ctx.del('holidays', p.id); return true; }
+
+  function setDayStatus(ctx, p, u) {
+    if (!isYmd(p.date)) throw AppError('bad_request', 'date');
+    var target = ctx.get('users', clean(p.email, 120).toLowerCase()); if (!target) throw AppError('not_found');
+    var key = target.email + '|' + p.date;
+    if (!p.status) { if (ctx.get('overrides', key)) ctx.del('overrides', key); return true; }
+    if (DAY_STATUSES.indexOf(p.status) < 0) throw AppError('bad_request', 'status');
+    ctx.put('overrides', { key: key, email: target.email, date: p.date, status: p.status, by: u.email, at: ctx.nowIso() });
+    return true;
+  }
+
+  function getSettings(ctx) {
+    var s = settings(ctx);
+    return { cities: cityList(ctx), remindAfterHours: s.remindAfterHours, startReminderTime: s.startReminderTime, autoCloseTime: s.autoCloseTime,
+      corporateDomains: s.corporateDomains, emailReminders: truthy(s.emailReminders), spreadsheetUrl: ctx.env.spreadsheetUrl || '', driveUrl: ctx.env.driveUrl || '' };
+  }
+  function saveSettings(ctx, p) {
+    var out = {};
+    if (Array.isArray(p.cities)) {
+      var cs = []; p.cities.forEach(function (c) { c = clean(c, 80); if (c && cs.indexOf(c) < 0) cs.push(c); });
+      if (!cs.length) throw AppError('bad_request', 'cities');
+      out.cities = JSON.stringify(cs);
+    }
+    if (p.remindAfterHours !== undefined) { var h = +p.remindAfterHours; if (!(h >= 1 && h <= 16)) throw AppError('bad_request', 'remindAfterHours'); out.remindAfterHours = String(h); }
+    if (p.startReminderTime !== undefined) { if (!isHm(p.startReminderTime)) throw AppError('bad_request', 'startReminderTime'); out.startReminderTime = p.startReminderTime; }
+    if (p.autoCloseTime !== undefined) { if (!isHm(p.autoCloseTime)) throw AppError('bad_request', 'autoCloseTime'); out.autoCloseTime = p.autoCloseTime; }
+    if (p.corporateDomains !== undefined) out.corporateDomains = clean(p.corporateDomains, 300).toLowerCase();
+    if (p.emailReminders !== undefined) out.emailReminders = p.emailReminders ? '1' : '';
+    for (var k in out) ctx.put('settings', { key: k, value: out[k] });
+    ctx._settings = null;
+    return getSettings(ctx);
+  }
+
+  function listLogins(ctx, p) {
+    var rows = ctx.all('logins'); var n = Math.min(1000, +p.limit || 300);
+    return rows.slice(-n).reverse().map(function (r) { return { at: r.at, event: r.event, email: r.email, googleName: r.googleName, fullName: r.fullName, city: r.city, role: r.role, corporate: truthy(r.corporate), device: r.device }; });
+  }
+
+  // ---------- routing ----------
+  var ACTIONS = {
+    login:        { pub: true, fn: login },
+    bootstrap:    { incomplete: true, fn: bootstrap },
+    saveProfile:  { incomplete: true, fn: saveProfile },
+    setLang:      { incomplete: true, fn: setLang },
+    logout:       { incomplete: true, fn: logout },
+    syncShift:    { role: 'ambassador', fn: syncShift },
+    addTrack:     { role: 'ambassador', fn: addTrack },
+    syncStop:     { role: 'ambassador', fn: syncStop },
+    uploadFile:   { role: 'ambassador', fn: uploadFile },
+    setDayOff:    { role: 'ambassador', fn: setDayOff },
+    feed:         { fn: feed },
+    day:          { fn: day },
+    getFile:      { fn: getFile },
+    listHolidays: { fn: listHolidays },
+    listUsers:    { admin: true, fn: listUsers },
+    saveUser:     { admin: true, fn: saveUser },
+    saveHoliday:  { admin: true, fn: saveHoliday },
+    deleteHoliday:{ admin: true, fn: deleteHoliday },
+    setDayStatus: { admin: true, fn: setDayStatus },
+    getSettings:  { admin: true, fn: getSettings },
+    saveSettings: { admin: true, fn: saveSettings },
+    listLogins:   { admin: true, fn: listLogins }
+  };
+  var READ_ONLY = ['bootstrap', 'feed', 'day', 'getFile', 'listHolidays', 'listUsers', 'getSettings', 'listLogins'];
+
+  function handleRequest(req, env) {
+    try {
+      req = req || {};
+      var a = ACTIONS[req.action];
+      if (!a) throw AppError('unknown_action');
+      var ctx = new Ctx(env), user = null, session = null;
+      if (!a.pub) {
+        var r = auth(ctx, req.token); user = r.user; session = r.session;
+        if (!a.incomplete && needsProfile(user)) throw AppError('profile_required');
+        if (a.admin && !isAdmin(user)) throw AppError('forbidden');
+        if (a.role && user.role !== a.role) throw AppError('forbidden');
+      }
+      return { ok: true, data: a.fn(ctx, req.payload || {}, user, session, req) };
+    } catch (e) {
+      return { ok: false, error: e.code || 'server_error', message: String((e && e.message) || e) };
+    }
+  }
+
+  // ---------- періодичне завдання: автозавершення, нагадування ----------
+  function cron(env) {
+    var ctx = new Ctx(env), s = settings(ctx), today = ctx.today(), nowHm = ctx.nowHm(), now = env.now().getTime();
+    var report = { autoClosed: 0, mails: 0 };
+    ctx.all('shifts').forEach(function (sh) {
+      if (sh.endedAt) return;
+      var due = sh.date < today || (sh.date === today && nowHm >= s.autoCloseTime);
+      if (due) {
+        var c = JSON.parse(JSON.stringify(sh));
+        var end = Math.max(ms(c.startedAt), ms(c.lastPointAt), ms(c.updatedAt));
+        var endIso = new Date(end).toISOString();
+        var pauses = J(c.pauses, []); pauses.forEach(function (x) { if (!x.to) x.to = endIso; });
+        c.pauses = pauses; c.endedAt = endIso; c.autoClosed = '1'; c.updatedAt = ctx.nowIso();
+        ctx.put('shifts', c); report.autoClosed++;
+        return;
+      }
+      if (truthy(s.emailReminders) && env.sendMail && !truthy(sh.reminded) && workedMs(sh, now) >= (+s.remindAfterHours || 5) * 36e5) {
+        var c2 = JSON.parse(JSON.stringify(sh)); c2.reminded = '1'; ctx.put('shifts', c2);
+        env.sendMail(sh.email, 'Нагадування: завершіть зміну', 'Ваша зміна триває вже понад ' + s.remindAfterHours + ' год. Якщо роботу завершено, натисніть «Завершити роботу» в застосунку.');
+        report.mails++;
+      }
+    });
+    if (truthy(s.emailReminders) && env.sendMail && !isWeekend(today) && nowHm >= s.startReminderTime && s.lastStartReminder !== today) {
+      ctx.put('settings', { key: 'lastStartReminder', value: today });
+      cityList(ctx).forEach(function (city) {
+        var ix = buildIndex(ctx, city, today, today, null);
+        cityPeople(ctx, city, ix).forEach(function (u) {
+          if (statusOf(ctx, ix, u, today).status === 'pending') {
+            env.sendMail(u.email, 'Нагадування: зміна ще не розпочата', 'Сьогодні зміну ще не розпочато. Якщо у вас вихідний, позначте це в застосунку кнопкою «У мене вихідний».');
+            report.mails++;
+          }
+        });
+      });
+    }
+    return report;
+  }
+
+  return {
+    TABLES: TABLES, DEFAULT_SETTINGS: DEFAULT_SETTINGS, READ_ONLY: READ_ONLY,
+    handleRequest: handleRequest, cron: cron, addDays: addDays
+  };
+})();
+
+if (typeof module !== 'undefined' && module.exports) module.exports = AppCore;

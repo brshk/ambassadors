@@ -1,0 +1,549 @@
+// Екрани амбасадора: зміна, пауза, зупинки, вихідний, історія.
+import { t } from './i18n.js';
+import { call } from './api.js';
+import { enqueue, stats, onQueueChange, setShiftResultHandler } from './queue.js';
+import { $, $$, esc, uuid, ymd, hm, fmtDur, fmtDist, fmtDate, haversine, toast, modal, confirmDialog, errText, compressImage, statusChip, flagChips, weekday, addDays } from './util.js';
+import { header, bindHeader, state, rerender } from './app.js';
+
+let rootEl = null, boot = null;
+const MIN_STEP_M = 15, MAX_ACC_M = 80, HEARTBEAT_MS = 30000, GAP_MS = 5 * 60000, LEAVE_STOP_M = 150;
+
+// ---------- стан зміни (localStorage, переживає перезапуск) ----------
+const key = () => 'shift_' + (boot?.user?.email || '');
+function loadShift() { try { return JSON.parse(localStorage.getItem(key()) || 'null'); } catch (e) { return null; } }
+function saveShift(s) { if (s) localStorage.setItem(key(), JSON.stringify(s)); else localStorage.removeItem(key()); }
+let shift = null;
+
+function isPaused(s = shift) { const p = s?.pauses?.[s.pauses.length - 1]; return !!(p && !p.to); }
+function workedMs(s = shift, now = Date.now()) {
+  if (!s) return 0;
+  const end = s.endedAt ? Date.parse(s.endedAt) : now;
+  const paused = s.pauses.reduce((a, p) => a + ((p.to ? Date.parse(p.to) : end) - Date.parse(p.from)), 0);
+  return Math.max(0, end - Date.parse(s.startedAt) - paused);
+}
+
+function shiftPayload(s) {
+  return { id: s.id, startedAt: s.startedAt, endedAt: s.endedAt || '', pauses: s.pauses, distanceM: Math.round(s.distanceM), trackingGaps: s.trackingGaps, lastPointAt: s.lastPointAt || '', reminded: s.reminded };
+}
+function queueShift() { return enqueue({ action: 'syncShift', payload: shiftPayload(shift), coalesce: 'shift:' + shift.id }); }
+function queueStop(st) {
+  return enqueue({ action: 'syncStop', ref: st.id, coalesce: 'stop:' + st.id,
+    payload: { id: st.id, shiftId: shift?.id || st.shiftId, name: st.name, arrivedAt: st.arrivedAt, leftAt: st.leftAt || '', lat: st.lat, lng: st.lng } });
+}
+
+// ---------- геолокація ----------
+let watchId = null, heartbeat = null, wakeLock = null, lastFix = null, lastFlush = Date.now();
+
+async function requestWakeLock() {
+  try { if ('wakeLock' in navigator && !wakeLock && document.visibilityState === 'visible') { wakeLock = await navigator.wakeLock.request('screen'); wakeLock.addEventListener('release', () => { wakeLock = null; }); } } catch (e) { /* */ }
+}
+function releaseWakeLock() { try { wakeLock?.release(); } catch (e) { /* */ } wakeLock = null; }
+
+function getPosition(timeout = 15000) {
+  return new Promise((res, rej) => {
+    if (!('geolocation' in navigator)) return rej(Object.assign(new Error('unsupported'), { code: 'unsupported' }));
+    navigator.geolocation.getCurrentPosition(res, rej, { enableHighAccuracy: true, timeout, maximumAge: 30000 });
+  });
+}
+
+function startWatch() {
+  if (!('geolocation' in navigator) || watchId !== null) return;
+  watchId = navigator.geolocation.watchPosition(onPosition, onGeoError, { enableHighAccuracy: true, maximumAge: 5000, timeout: 60000 });
+  requestWakeLock();
+  if (!heartbeat) heartbeat = setInterval(onHeartbeat, HEARTBEAT_MS);
+}
+function stopWatch() {
+  if (watchId !== null) navigator.geolocation.clearWatch(watchId);
+  watchId = null;
+  releaseWakeLock();
+}
+function stopHeartbeat() { clearInterval(heartbeat); heartbeat = null; }
+
+function onGeoError(err) {
+  if (err.code === 1) { toast(t('gpsDenied'), 'bad'); renderGps(null, true); }
+}
+
+function onPosition(pos) {
+  if (!shift || shift.endedAt || isPaused()) return;
+  const now = Date.now();
+  const c = pos.coords;
+  lastFix = { lat: c.latitude, lng: c.longitude, acc: Math.round(c.accuracy), t: now };
+  shift.lastAliveAt = new Date(now).toISOString();
+  renderGps(lastFix);
+  if (c.accuracy > MAX_ACC_M) { saveShift(shift); return; }
+  const p = { lat: c.latitude, lng: c.longitude };
+  const prev = shift.lastPos;
+  const d = prev ? haversine(prev, p) : 0;
+  if (!prev || d >= MIN_STEP_M || now - prev.t >= 60000) {
+    if (prev && d >= MIN_STEP_M && c.accuracy <= 50 && d < 2000) shift.distanceM += d;
+    shift.lastPos = { ...p, t: now };
+    shift.buf.push([now, +p.lat.toFixed(5), +p.lng.toFixed(5), Math.round(c.accuracy)]);
+    shift.lastPointAt = new Date(now).toISOString();
+  }
+  // автоматичний час відходу з зупинки
+  const cur = shift.stops.find(s => s.id === shift.currentStopId);
+  if (cur && cur.lat != null && haversine(cur, p) > LEAVE_STOP_M) {
+    cur.leftAt = new Date(now).toISOString(); shift.currentStopId = null; queueStop(cur);
+  }
+  if (shift.buf.length >= 20 || now - lastFlush > 120000) flushTrack();
+  saveShift(shift);
+  renderDistance();
+}
+
+function flushTrack() {
+  if (!shift || !shift.buf.length) return;
+  shift.trackSeq += 1;
+  const points = shift.buf; shift.buf = []; lastFlush = Date.now();
+  saveShift(shift);
+  enqueue({ action: 'addTrack', payload: { shiftId: shift.id, seq: shift.trackSeq, points } });
+  queueShift();
+}
+
+function checkGap() {
+  if (!shift || shift.endedAt || isPaused() || !shift.lastAliveAt) return;
+  if (Date.now() - Date.parse(shift.lastAliveAt) > GAP_MS) {
+    shift.trackingGaps += 1; shift.lastAliveAt = new Date().toISOString(); saveShift(shift); queueShift();
+    toast(t('gapDetected'), 'warn');
+  }
+}
+
+function onHeartbeat() {
+  if (!shift || shift.endedAt) return;
+  checkGap();
+  if (!isPaused()) shift.lastAliveAt = new Date().toISOString();
+  const limit = (boot.settings.remindAfterHours || 5) * 3600000;
+  if (!shift.reminded && workedMs() >= limit) {
+    shift.reminded = true; queueShift();
+    notify(t('remindEnd', { h: boot.settings.remindAfterHours }));
+  }
+  if (Date.now() - lastFlush > 120000) flushTrack();
+  saveShift(shift);
+}
+
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible' && shift && !shift.endedAt) { checkGap(); if (!isPaused()) requestWakeLock(); }
+});
+
+async function notify(text) {
+  toast(text, 'warn');
+  try {
+    if ('Notification' in window && Notification.permission === 'granted') {
+      const reg = await navigator.serviceWorker?.getRegistration();
+      if (reg) reg.showNotification(t('appName'), { body: text, icon: 'icons/icon-192.png', tag: 'amb-reminder' });
+      else new Notification(t('appName'), { body: text });
+    }
+  } catch (e) { /* */ }
+}
+
+// ---------- дії зміни ----------
+async function startShift() {
+  if (!('geolocation' in navigator)) return toast(t('gpsUnsupported'), 'bad');
+  let pos = null;
+  try { pos = await getPosition(); } catch (e) {
+    if (e.code === 1) return modal({ title: '📍 GPS', body: `<p>${esc(t('gpsDenied'))}</p>`, actions: [{ label: t('close') }] });
+  }
+  try { if ('Notification' in window && Notification.permission === 'default') await Notification.requestPermission(); } catch (e) { /* */ }
+  const now = new Date();
+  shift = { id: uuid(), date: ymd(now), startedAt: now.toISOString(), endedAt: null, pauses: [], distanceM: 0, lastPos: null, lastPointAt: null,
+    lastAliveAt: now.toISOString(), trackingGaps: 0, trackSeq: 0, buf: [], stops: [], currentStopId: null, reminded: false };
+  if (pos) { lastFix = { lat: pos.coords.latitude, lng: pos.coords.longitude, acc: Math.round(pos.coords.accuracy), t: Date.now() }; shift.lastPos = { lat: lastFix.lat, lng: lastFix.lng, t: Date.now() }; shift.buf.push([Date.now(), +lastFix.lat.toFixed(5), +lastFix.lng.toFixed(5), lastFix.acc]); shift.lastPointAt = now.toISOString(); }
+  saveShift(shift);
+  await queueShift();
+  startWatch();
+  draw();
+}
+
+async function pauseShift(reason, comment = '') {
+  if (!shift || isPaused()) return;
+  flushTrack();
+  shift.pauses.push({ from: new Date().toISOString(), to: '', reason, comment });
+  saveShift(shift); queueShift();
+  stopWatch();
+  draw();
+}
+
+function resumeShift() {
+  if (!shift || !isPaused()) return;
+  shift.pauses[shift.pauses.length - 1].to = new Date().toISOString();
+  shift.lastAliveAt = new Date().toISOString();
+  shift.lastPos = null;
+  saveShift(shift); queueShift();
+  startWatch();
+  draw();
+}
+
+async function endShift(silent = false, serverClosed = null) {
+  if (!shift) return;
+  const now = new Date().toISOString();
+  if (isPaused()) shift.pauses[shift.pauses.length - 1].to = serverClosed || now;
+  const cur = shift.stops.find(s => s.id === shift.currentStopId);
+  if (cur && !cur.leftAt) { cur.leftAt = serverClosed || now; queueStop(cur); }
+  if (!serverClosed) flushTrack();
+  shift.endedAt = serverClosed || now;
+  stopWatch(); stopHeartbeat();
+  if (!serverClosed) await queueShift();
+  localStorage.setItem('last_' + key(), JSON.stringify({ date: shift.date, workedMs: workedMs(), endedAt: shift.endedAt, auto: !!serverClosed, stops: shift.stops }));
+  shift = null; saveShift(null);
+  if (!silent) toast(t('shiftEnded', { time: hm(new Date()) }));
+  state.boot.todayStatus = { ...(state.boot.todayStatus || {}), status: 'worked' };
+  location.hash = '#/';
+  draw();
+}
+
+setShiftResultHandler(res => {
+  if (res?.autoClosed && shift && res.id === shift.id && !shift.endedAt) {
+    endShift(true, res.endedAt);
+    modal({ title: '⚠', body: `<p>${esc(t('shiftAutoClosed'))}</p>`, actions: [{ label: t('close') }] });
+  }
+});
+
+function askPause() {
+  const reasons = ['alert', 'personal', 'tech', 'other'];
+  const m = modal({
+    title: t('pauseTitle'),
+    body: `<div class="stack" id="reasons">${reasons.map(r => `<button class="btn ${r === 'alert' ? 'danger' : ''}" data-r="${r}">${r === 'alert' ? '🚨 ' : ''}${esc(t('pr_' + r))}</button>`).join('')}</div>
+      <div class="field" id="other-box" hidden><label for="pc">${esc(t('comment'))}</label><textarea id="pc" rows="2"></textarea>
+      <button class="btn primary" id="other-ok">${esc(t('pauseBtn'))}</button></div>`
+  });
+  m.el.querySelectorAll('[data-r]').forEach(b => b.addEventListener('click', () => {
+    const r = b.dataset.r;
+    if (r === 'other') { $('#other-box', m.el).hidden = false; $('#pc', m.el).focus(); return; }
+    m.close(); pauseShift(r);
+  }));
+  $('#other-ok', m.el).addEventListener('click', () => {
+    const c = $('#pc', m.el).value.trim();
+    if (!c) return toast(t('commentRequired'), 'bad');
+    m.close(); pauseShift('other', c);
+  });
+}
+
+async function askEnd() {
+  if (await confirmDialog(t('endConfirm'), t('endConfirmText'), t('endShift'), t('cancel'), 'danger')) endShift();
+}
+
+// ---------- вихідний ----------
+function dayOffKey() { return 'dayoff_' + key() + '_' + ymd(); }
+function askDayOff() {
+  const m = modal({
+    title: t('dayOffBtn'),
+    body: `<div class="field"><label for="dr">${esc(t('dayOffReason'))}</label><input id="dr" maxlength="200"></div>`,
+    actions: [{ label: t('cancel') }, { label: t('save'), kind: 'primary', onClick: el => {
+      const reason = $('#dr', el).value.trim();
+      localStorage.setItem(dayOffKey(), JSON.stringify({ reason }));
+      enqueue({ action: 'setDayOff', payload: { date: ymd(), reason } });
+      toast(t('dayOffSaved')); draw();
+    } }]
+  });
+  $('#dr', m.el).focus();
+}
+function cancelDayOff() {
+  localStorage.removeItem(dayOffKey());
+  enqueue({ action: 'setDayOff', payload: { date: ymd(), cancel: true } });
+  if (state.boot.todayStatus?.status === 'dayoff') state.boot.todayStatus.status = 'pending';
+  draw();
+}
+
+// ---------- зупинка ----------
+let stopDraft = null, recorder = null, recChunks = [], recTimer = null;
+
+async function openStop() {
+  if (!shift || isPaused()) return;
+  const now = new Date();
+  stopDraft = { id: uuid(), shiftId: shift.id, name: '', arrivedAt: now.toISOString(), leftAt: '', lat: lastFix?.lat ?? shift.lastPos?.lat ?? null, lng: lastFix?.lng ?? shift.lastPos?.lng ?? null, photos: [], audio: null };
+  location.hash = '#/stop';
+  if (!lastFix || Date.now() - lastFix.t > 60000) {
+    getPosition(10000).then(p => { if (stopDraft) { stopDraft.lat = p.coords.latitude; stopDraft.lng = p.coords.longitude; const el = $('#stop-coords'); if (el) el.textContent = coordsText(stopDraft); } }).catch(() => {});
+  }
+}
+function coordsText(s) { return s.lat != null ? `📍 ${(+s.lat).toFixed(5)}, ${(+s.lng).toFixed(5)}` : `📍 ${t('coordsNone')}`; }
+
+function renderStopForm() {
+  if (!stopDraft) { location.hash = '#/'; return; }
+  const s = stopDraft;
+  rootEl.innerHTML = `${header()}
+  <main class="screen">
+    <div class="row between"><button class="btn ghost small" id="stop-back">← ${esc(t('back'))}</button><span class="timer-mini" id="timer-mini"></span></div>
+    <h1>${esc(t('stopTitle'))}</h1>
+    <p class="muted small">${esc(t('arrivedAt'))}: ${hm(s.arrivedAt)} · <span id="stop-coords">${coordsText(s)}</span></p>
+    <div class="field"><label for="sn">${esc(t('stopName'))} *</label><input id="sn" maxlength="150" placeholder="${esc(t('stopNamePh'))}" value="${esc(s.name)}" autocomplete="off"></div>
+    <section class="card">
+      <h3>📷 ${esc(t('photos'))}</h3>
+      <div class="thumbs" id="thumbs"></div>
+      <div class="row gap">
+        <label class="btn"><input type="file" accept="image/*" capture="environment" id="ph-cam" hidden>📸 ${esc(t('takePhoto'))}</label>
+        <label class="btn ghost"><input type="file" accept="image/*" multiple id="ph-gal" hidden>🖼 ${esc(t('fromGallery'))}</label>
+      </div>
+    </section>
+    <section class="card">
+      <h3>🎙 ${esc(t('audio'))}</h3>
+      <div id="audio-box"></div>
+    </section>
+    <p class="muted small">${esc(t('optionalNote'))}</p>
+    <button class="btn primary big" id="stop-save">💾 ${esc(t('saveStop'))}</button>
+  </main>`;
+  bindHeader(rerender);
+  renderThumbs(); renderAudioBox();
+  $('#sn').addEventListener('input', e => { s.name = e.target.value; });
+  $('#stop-back').addEventListener('click', () => { cleanupRecorder(); stopDraft = null; location.hash = '#/'; });
+  const onPhotos = async e => {
+    for (const f of Array.from(e.target.files || [])) {
+      const blob = await compressImage(f);
+      s.photos.push({ id: uuid(), blob, name: (f.name || 'photo').replace(/\.\w+$/, '') + '.jpg', url: URL.createObjectURL(blob) });
+    }
+    e.target.value = ''; renderThumbs();
+  };
+  $('#ph-cam').addEventListener('change', onPhotos);
+  $('#ph-gal').addEventListener('change', onPhotos);
+  $('#stop-save').addEventListener('click', saveStop);
+  tickTimer();
+}
+
+function renderThumbs() {
+  const el = $('#thumbs'); if (!el) return;
+  el.innerHTML = stopDraft.photos.map((p, i) => `<div class="thumb"><img src="${p.url}" alt=""><button class="x" data-i="${i}" aria-label="${esc(t('delete'))}">✕</button></div>`).join('');
+  $$('.x', el).forEach(b => b.addEventListener('click', () => { stopDraft.photos.splice(+b.dataset.i, 1); renderThumbs(); }));
+}
+
+function pickMime() {
+  const c = ['audio/webm;codecs=opus', 'audio/mp4', 'audio/webm', 'audio/ogg;codecs=opus'];
+  return c.find(m => window.MediaRecorder && MediaRecorder.isTypeSupported(m)) || '';
+}
+
+function renderAudioBox() {
+  const el = $('#audio-box'); if (!el) return;
+  const a = stopDraft.audio;
+  if (recorder) {
+    el.innerHTML = `<div class="rec"><span class="rec-dot"></span> ${esc(t('recording'))} <b id="rec-time">00:00</b></div>
+      <button class="btn danger" id="rec-stop">⏹ ${esc(t('stopRec'))}</button>`;
+    $('#rec-stop').addEventListener('click', () => recorder?.stop());
+    return;
+  }
+  if (a) {
+    el.innerHTML = `<audio controls src="${a.url}"></audio><p class="muted small">${esc(a.name)} · ${(a.blob.size / 1048576).toFixed(1)} МБ</p>
+      <button class="btn ghost small" id="au-rm">✕ ${esc(t('removeAudio'))}</button>`;
+    $('#au-rm').addEventListener('click', () => { stopDraft.audio = null; renderAudioBox(); });
+    return;
+  }
+  el.innerHTML = `<div class="row gap">
+      <button class="btn" id="rec-start" ${window.MediaRecorder ? '' : 'disabled'}>⏺ ${esc(t('record'))}</button>
+      <label class="btn ghost"><input type="file" accept="audio/*" id="au-file" hidden>📎 ${esc(t('attachAudio'))}</label></div>`;
+  $('#rec-start')?.addEventListener('click', startRec);
+  $('#au-file').addEventListener('change', e => {
+    const f = e.target.files?.[0]; if (!f) return;
+    stopDraft.audio = { id: uuid(), blob: f, name: f.name, mime: f.type || 'audio/mpeg', url: URL.createObjectURL(f) };
+    renderAudioBox();
+  });
+}
+
+async function startRec() {
+  let stream;
+  try { stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } }); }
+  catch (e) { return toast(t('micDenied'), 'bad'); }
+  const mime = pickMime();
+  recChunks = [];
+  recorder = new MediaRecorder(stream, { ...(mime ? { mimeType: mime } : {}), audioBitsPerSecond: 32000 });
+  const started = Date.now();
+  recorder.ondataavailable = e => { if (e.data.size) recChunks.push(e.data); };
+  recorder.onstop = () => {
+    stream.getTracks().forEach(tr => tr.stop());
+    clearInterval(recTimer);
+    const type = recorder.mimeType || mime || 'audio/webm';
+    const blob = new Blob(recChunks, { type });
+    recorder = null;
+    if (stopDraft && blob.size) {
+      const ext = type.includes('mp4') ? 'm4a' : type.includes('ogg') ? 'ogg' : 'webm';
+      stopDraft.audio = { id: uuid(), blob, name: `audio.${ext}`, mime: type.split(';')[0], url: URL.createObjectURL(blob) };
+    }
+    renderAudioBox();
+  };
+  recorder.start(5000);
+  renderAudioBox();
+  recTimer = setInterval(() => { const el = $('#rec-time'); if (el) { const s = Math.floor((Date.now() - started) / 1000); el.textContent = `${String(Math.floor(s / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`; } }, 500);
+}
+function cleanupRecorder() { try { recorder?.stop(); } catch (e) { /* */ } }
+
+async function saveStop() {
+  const s = stopDraft;
+  s.name = ($('#sn')?.value || '').trim();
+  if (!s.name) { toast(t('stopNameRequired'), 'bad'); $('#sn')?.focus(); return; }
+  if (recorder) { recorder.stop(); await new Promise(r => setTimeout(r, 300)); }
+  // попередня зупинка: час відходу
+  const prev = shift.stops.find(x => x.id === shift.currentStopId);
+  if (prev && !prev.leftAt) { prev.leftAt = s.arrivedAt; queueStop(prev); }
+  const rec = { id: s.id, shiftId: shift.id, name: s.name, arrivedAt: s.arrivedAt, leftAt: '', lat: s.lat, lng: s.lng, photos: s.photos.length, audio: !!s.audio };
+  shift.stops.push(rec); shift.currentStopId = rec.id;
+  saveShift(shift);
+  flushTrack();
+  await queueStop(rec);
+  for (const p of s.photos) await enqueue({ action: 'uploadFile', ref: rec.id, blob: p.blob, payload: { id: p.id, stopId: rec.id, kind: 'photo', name: p.name, mime: 'image/jpeg' } });
+  if (s.audio) await enqueue({ action: 'uploadFile', ref: rec.id, blob: s.audio.blob, payload: { id: s.audio.id, stopId: rec.id, kind: 'audio', name: s.audio.name, mime: s.audio.mime } });
+  stopDraft = null;
+  location.hash = '#/';
+  toast(t('stopSaved'));
+  if (await confirmDialog(t('endAfterStop'), t('endAfterStopText'), t('endShift'), t('continueWork'), 'danger')) endShift();
+}
+
+// ---------- головний екран ----------
+let uiTimer = null;
+function tickTimer() {
+  clearInterval(uiTimer);
+  const upd = () => {
+    if (!shift) return;
+    const v = fmtDur(workedMs(), true);
+    const a = $('#timer'); if (a) a.textContent = v;
+    const b = $('#timer-mini'); if (b) b.textContent = '⏱ ' + v;
+  };
+  upd(); uiTimer = setInterval(upd, 1000);
+}
+function renderGps(fix, denied = false) {
+  const el = $('#gps'); if (!el) return;
+  el.textContent = denied ? '📍 ✕' : fix ? `📍 ${t('gpsOk', { m: fix.acc })}` : `📍 ${t('gpsWait')}`;
+  el.className = 'gps ' + (denied ? 'bad' : fix && fix.acc <= 50 ? 'ok' : 'wait');
+}
+function renderDistance() {
+  const el = $('#dist'); if (el && shift) el.textContent = fmtDist(shift.distanceM);
+}
+
+async function stopsList(stops) {
+  const st = await stats();
+  const el = $('#stops-list'); if (!el) return;
+  if (!stops.length) { el.innerHTML = `<p class="muted">${esc(t('noStops'))}</p>`; return; }
+  el.innerHTML = stops.map(s => {
+    const pending = st.pendingRefs.has(s.id);
+    return `<li class="stop-item">
+      <div><b>${esc(s.name)}</b><div class="muted small">${hm(s.arrivedAt)}${s.leftAt ? '–' + hm(s.leftAt) : ''} · ${s.photos ? '📷' + s.photos : ''} ${s.audio ? '🎙' : ''}</div></div>
+      <span class="up ${pending ? 'wait' : 'ok'}">${pending ? '⏳ ' + esc(t('waiting')) : '✓ ' + esc(t('uploaded'))}</span></li>`;
+  }).join('');
+}
+
+function startReminderDue() {
+  const b = state.boot;
+  if (shift || !b.todayStatus) return false;
+  const wd = weekday(ymd());
+  if (wd === 0 || wd === 6) return false;
+  if (localStorage.getItem(dayOffKey())) return false;
+  if (b.todayStatus.status !== 'pending') return false;
+  return hm(new Date()) >= b.settings.startReminderTime;
+}
+
+function renderHome() {
+  const b = state.boot, u = b.user;
+  const today = ymd();
+  const showDist = localStorage.getItem('showDist') !== '0';
+  let body = '';
+  if (shift) {
+    const paused = isPaused();
+    const lp = shift.pauses[shift.pauses.length - 1];
+    body = `
+    <section class="shift-card ${paused ? 'paused' : 'working'}">
+      <div class="shift-state">${paused ? '⏸ ' + esc(t('paused')) : '● ' + esc(t('working'))}</div>
+      <div class="timer" id="timer">00:00:00</div>
+      <div class="row center gap small">
+        ${showDist ? `<span>🚶 ${esc(t('distance'))}: <b id="dist">${fmtDist(shift.distanceM)}</b></span>` : ''}
+        <span id="gps" class="gps wait"></span>
+      </div>
+      ${paused ? `<p class="pause-info">${esc(t('pauseSince', { time: hm(lp.from), reason: t('pr_' + lp.reason) + (lp.comment ? ' — ' + lp.comment : '') }))}</p>` : ''}
+    </section>
+    ${paused ? `
+      <button class="btn primary big" id="resume">▶ ${esc(t('resumeBtn'))}</button>
+      <button class="btn ghost" id="end">■ ${esc(t('endShift'))}</button>` : `
+      <button class="btn primary big" id="add-stop">＋ ${esc(t('addStop'))}</button>
+      <button class="btn danger big" id="alert">🚨 ${esc(t('alertBtn'))}</button>
+      <div class="row gap"><button class="btn grow" id="pause">⏸ ${esc(t('pauseBtn'))}</button><button class="btn ghost grow" id="end">■ ${esc(t('endShift'))}</button></div>
+      <p class="muted small center-text">📱 ${esc(t('keepOpen'))}</p>`}
+    <h2>${esc(t('stopsToday'))}</h2>
+    <ul class="stops" id="stops-list"></ul>
+    <label class="check small"><input type="checkbox" id="show-dist" ${showDist ? 'checked' : ''}> ${esc(t('showDistance'))}</label>`;
+  } else {
+    const off = localStorage.getItem(dayOffKey());
+    const last = (() => { try { const x = JSON.parse(localStorage.getItem('last_' + key()) || 'null'); return x && x.date === today ? x : null; } catch (e) { return null; } })();
+    const ts = b.todayStatus || {};
+    const wd = weekday(today), weekend = wd === 0 || wd === 6;
+    let info = '';
+    if (last) info = `<div class="alert ok">✅ ${esc(t('todayWorked', { time: fmtDur(last.workedMs) }))}${last.auto ? ' ⚠' : ''}</div>`;
+    else if (off || ts.status === 'dayoff') info = `<div class="alert muted">⚪ ${esc(t('todayDayOff'))}</div>`;
+    else if (ts.status === 'holiday') info = `<div class="alert muted">⚪ ${esc(t('todayHoliday', { title: ts.reason }))}</div>`;
+    else if (weekend) info = `<div class="alert muted">⚪ ${esc(t('todayWeekend'))}</div>`;
+    if (startReminderDue() && !last) info += `<div class="alert warn">⏰ ${esc(t('startReminder', { time: b.settings.startReminderTime }))}</div>`;
+    body = `
+    <section class="hello">
+      <h1>${esc(t('hello', { name: (u.fullName || u.name).split(' ')[1] || u.name }))}</h1>
+      <p class="muted">${esc(t('todayIs', { date: fmtDate(today, { weekday: 'long', day: 'numeric', month: 'long' }) }))}</p>
+    </section>
+    ${info}
+    <button class="btn primary huge" id="start">▶ ${esc(t('startShift'))}</button>
+    ${!weekend && !last ? (off || ts.status === 'dayoff'
+      ? `<button class="btn ghost" id="dayoff-cancel">${esc(t('dayOffCancel'))}</button>`
+      : `<button class="btn ghost" id="dayoff">⚪ ${esc(t('dayOffBtn'))}</button>`) : ''}
+    ${last?.stops?.length ? `<h2>${esc(t('stopsToday'))}</h2><ul class="stops" id="stops-list"></ul>` : ''}`;
+  }
+  rootEl.innerHTML = `${header()}
+  <main class="screen">${body}
+    <nav class="links"><a href="#/history">📅 ${esc(t('myDays'))}</a></nav>
+  </main>`;
+  bindHeader(rerender);
+  $('#start')?.addEventListener('click', startShift);
+  $('#dayoff')?.addEventListener('click', askDayOff);
+  $('#dayoff-cancel')?.addEventListener('click', cancelDayOff);
+  $('#add-stop')?.addEventListener('click', openStop);
+  $('#alert')?.addEventListener('click', () => pauseShift('alert'));
+  $('#pause')?.addEventListener('click', askPause);
+  $('#resume')?.addEventListener('click', resumeShift);
+  $('#end')?.addEventListener('click', askEnd);
+  $('#show-dist')?.addEventListener('change', e => { localStorage.setItem('showDist', e.target.checked ? '1' : '0'); draw(); });
+  if (shift) { tickTimer(); renderGps(lastFix); stopsList(shift.stops); }
+  else {
+    clearInterval(uiTimer);
+    const last = (() => { try { return JSON.parse(localStorage.getItem('last_' + key()) || 'null'); } catch (e) { return null; } })();
+    if (last && last.date === today && last.stops?.length) stopsList(last.stops);
+  }
+}
+
+// ---------- історія ----------
+async function renderHistory() {
+  rootEl.innerHTML = `${header()}<main class="screen">
+    <div class="row between"><a class="btn ghost small" href="#/">← ${esc(t('back'))}</a><h1>${esc(t('myDays'))}</h1><span></span></div>
+    <div id="hist"><div class="spinner"></div></div></main>`;
+  bindHeader(rerender);
+  try {
+    const r = await call('feed', { from: addDays(ymd(), -30), to: ymd() });
+    $('#hist').innerHTML = `<ul class="day-list">${r.days.map(d => {
+      const p = d.people[0];
+      return `<li class="day-card"><div class="day-date">${esc(fmtDate(d.date))}${d.holiday ? ` <span class="muted small">· ${esc(d.holiday)}</span>` : ''}</div>
+        <div class="row wrap gap">${statusChip(p.status)}${flagChips(p.flags)}</div>
+        ${p.workedMs ? `<div class="muted small">⏱ ${fmtDur(p.workedMs)} · 🏫 ${p.stops} · 🚶 ${fmtDist(p.distanceM)}</div>` : ''}</li>`;
+    }).join('')}</ul>`;
+  } catch (e) { $('#hist').innerHTML = `<div class="alert bad">${esc(errText(e))}</div>`; }
+}
+
+// ---------- вхідна точка ----------
+let unsub = null;
+function draw() {
+  const h = location.hash;
+  if (h === '#/stop' && shift) return renderStopForm();
+  if (h === '#/history') return renderHistory();
+  if (h === '#/stop') location.hash = '#/';
+  renderHome();
+}
+
+export function render(el, b) {
+  rootEl = el; boot = b;
+  if (!shift) shift = loadShift();
+  // зміна з іншого пристрою / після очищення сховища
+  if (!shift && b.openShift && !b.offline) {
+    shift = { ...b.openShift, date: ymd(new Date(b.openShift.startedAt)), endedAt: null, lastPos: null, lastAliveAt: new Date().toISOString(), trackSeq: Math.floor(Date.now() / 1000), buf: [], stops: [], currentStopId: null, reminded: false };
+    saveShift(shift);
+  }
+  if (shift && b.autoClosedIds?.includes(shift.id)) { endShift(true, shift.lastPointAt || new Date().toISOString()); modal({ title: '⚠', body: `<p>${esc(t('shiftAutoClosed'))}</p>`, actions: [{ label: t('close') }] }); return; }
+  if (shift && !shift.endedAt) {
+    checkGap();
+    if (!isPaused()) startWatch();
+    if (!heartbeat) heartbeat = setInterval(onHeartbeat, HEARTBEAT_MS);
+  }
+  if (!unsub) unsub = onQueueChange(() => { const s = shift?.stops || []; if ($('#stops-list')) stopsList(s.length ? s : (JSON.parse(localStorage.getItem('last_' + key()) || 'null')?.stops || [])); });
+  if (!shift && startReminderDue() && !sessionStorage.getItem('startReminded')) {
+    sessionStorage.setItem('startReminded', '1');
+    notify(t('startReminder', { time: b.settings.startReminderTime }));
+  }
+  draw();
+}
