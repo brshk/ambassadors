@@ -3,7 +3,9 @@ import { t } from './i18n.js';
 import { call } from './api.js';
 import { enqueue, stats, onQueueChange, setShiftResultHandler } from './queue.js';
 import { $, $$, esc, uuid, ymd, hm, fmtDur, fmtDist, fmtDate, haversine, toast, modal, confirmDialog, errText, compressImage, statusChip, flagChips, weekday, addDays } from './util.js';
-import { header, bindHeader, state, rerender } from './app.js';
+import { header, bindHeader, openMenu, state, rerender } from './app.js';
+import { icon } from './icons.js';
+import { geoCard, bindGeoCard, getPosition, setFix, showHelp } from './geo.js';
 
 let rootEl = null, boot = null;
 const MIN_STEP_M = 15, MAX_ACC_M = 80, HEARTBEAT_MS = 30000, GAP_MS = 5 * 60000, LEAVE_STOP_M = 150;
@@ -23,7 +25,8 @@ function workedMs(s = shift, now = Date.now()) {
 }
 
 function shiftPayload(s) {
-  return { id: s.id, startedAt: s.startedAt, endedAt: s.endedAt || '', pauses: s.pauses, distanceM: Math.round(s.distanceM), trackingGaps: s.trackingGaps, lastPointAt: s.lastPointAt || '', reminded: s.reminded };
+  return { id: s.id, startedAt: s.startedAt, endedAt: s.endedAt || '', pauses: s.pauses, distanceM: Math.round(s.distanceM), trackingGaps: s.trackingGaps, lastPointAt: s.lastPointAt || '', reminded: s.reminded,
+    startLat: s.startPos?.lat ?? '', startLng: s.startPos?.lng ?? '', endLat: s.endedAt ? s.lastPos?.lat ?? '' : '', endLng: s.endedAt ? s.lastPos?.lng ?? '' : '' };
 }
 function queueShift() { return enqueue({ action: 'syncShift', payload: shiftPayload(shift), coalesce: 'shift:' + shift.id }); }
 function queueStop(st) {
@@ -39,13 +42,6 @@ async function requestWakeLock() {
 }
 function releaseWakeLock() { try { wakeLock?.release(); } catch (e) { /* */ } wakeLock = null; }
 
-function getPosition(timeout = 15000) {
-  return new Promise((res, rej) => {
-    if (!('geolocation' in navigator)) return rej(Object.assign(new Error('unsupported'), { code: 'unsupported' }));
-    navigator.geolocation.getCurrentPosition(res, rej, { enableHighAccuracy: true, timeout, maximumAge: 30000 });
-  });
-}
-
 function startWatch() {
   if (!('geolocation' in navigator) || watchId !== null) return;
   watchId = navigator.geolocation.watchPosition(onPosition, onGeoError, { enableHighAccuracy: true, maximumAge: 5000, timeout: 60000 });
@@ -60,10 +56,11 @@ function stopWatch() {
 function stopHeartbeat() { clearInterval(heartbeat); heartbeat = null; }
 
 function onGeoError(err) {
-  if (err.code === 1) { toast(t('gpsDenied'), 'bad'); renderGps(null, true); }
+  if (err.code === 1) { localStorage.setItem('geo', 'denied'); toast(t('gpsDenied'), 'bad'); renderGps(null, true); }
 }
 
 function onPosition(pos) {
+  setFix(pos.coords);
   if (!shift || shift.endedAt || isPaused()) return;
   const now = Date.now();
   const c = pos.coords;
@@ -140,13 +137,14 @@ async function startShift() {
   if (!('geolocation' in navigator)) return toast(t('gpsUnsupported'), 'bad');
   let pos = null;
   try { pos = await getPosition(); } catch (e) {
-    if (e.code === 1) return modal({ title: '📍 GPS', body: `<p>${esc(t('gpsDenied'))}</p>`, actions: [{ label: t('close') }] });
+    if (e.code === 1) return showHelp(draw);
   }
   try { if ('Notification' in window && Notification.permission === 'default') await Notification.requestPermission(); } catch (e) { /* */ }
   const now = new Date();
   shift = { id: uuid(), date: ymd(now), startedAt: now.toISOString(), endedAt: null, pauses: [], distanceM: 0, lastPos: null, lastPointAt: null,
     lastAliveAt: now.toISOString(), trackingGaps: 0, trackSeq: 0, buf: [], stops: [], currentStopId: null, reminded: false };
   if (pos) { lastFix = { lat: pos.coords.latitude, lng: pos.coords.longitude, acc: Math.round(pos.coords.accuracy), t: Date.now() }; shift.lastPos = { lat: lastFix.lat, lng: lastFix.lng, t: Date.now() }; shift.buf.push([Date.now(), +lastFix.lat.toFixed(5), +lastFix.lng.toFixed(5), lastFix.acc]); shift.lastPointAt = now.toISOString(); }
+  if (pos) shift.startPos = { lat: lastFix.lat, lng: lastFix.lng };
   saveShift(shift);
   await queueShift();
   startWatch();
@@ -193,7 +191,7 @@ async function endShift(silent = false, serverClosed = null) {
 setShiftResultHandler(res => {
   if (res?.autoClosed && shift && res.id === shift.id && !shift.endedAt) {
     endShift(true, res.endedAt);
-    modal({ title: '⚠', body: `<p>${esc(t('shiftAutoClosed'))}</p>`, actions: [{ label: t('close') }] });
+    modal({ title: t('shift'), body: `<p>${esc(t('shiftAutoClosed'))}</p>`, actions: [{ label: t('close') }] });
   }
 });
 
@@ -201,7 +199,7 @@ function askPause() {
   const reasons = ['alert', 'personal', 'tech', 'other'];
   const m = modal({
     title: t('pauseTitle'),
-    body: `<div class="stack" id="reasons">${reasons.map(r => `<button class="btn ${r === 'alert' ? 'danger' : ''}" data-r="${r}">${r === 'alert' ? '🚨 ' : ''}${esc(t('pr_' + r))}</button>`).join('')}</div>
+    body: `<div class="stack" id="reasons">${reasons.map(r => `<button class="btn ${r === 'alert' ? 'danger' : 'soft'}" data-r="${r}">${r === 'alert' ? icon('siren') + ' ' : ''}${esc(t('pr_' + r))}</button>`).join('')}</div>
       <div class="field" id="other-box" hidden><label for="pc">${esc(t('comment'))}</label><textarea id="pc" rows="2"></textarea>
       <button class="btn primary" id="other-ok">${esc(t('pauseBtn'))}</button></div>`
   });
@@ -255,31 +253,31 @@ async function openStop() {
     getPosition(10000).then(p => { if (stopDraft) { stopDraft.lat = p.coords.latitude; stopDraft.lng = p.coords.longitude; const el = $('#stop-coords'); if (el) el.textContent = coordsText(stopDraft); } }).catch(() => {});
   }
 }
-function coordsText(s) { return s.lat != null ? `📍 ${(+s.lat).toFixed(5)}, ${(+s.lng).toFixed(5)}` : `📍 ${t('coordsNone')}`; }
+function coordsText(s) { return s.lat != null ? `${(+s.lat).toFixed(5)}, ${(+s.lng).toFixed(5)}` : t('coordsNone'); }
 
 function renderStopForm() {
   if (!stopDraft) { location.hash = '#/'; return; }
   const s = stopDraft;
   rootEl.innerHTML = `${header()}
   <main class="screen">
-    <div class="row between"><button class="btn ghost small" id="stop-back">← ${esc(t('back'))}</button><span class="timer-mini" id="timer-mini"></span></div>
+    <div class="row between"><button class="btn soft small" id="stop-back">${icon('back')} ${esc(t('back'))}</button><span class="timer-mini" id="timer-mini"></span></div>
     <h1>${esc(t('stopTitle'))}</h1>
     <p class="muted small">${esc(t('arrivedAt'))}: ${hm(s.arrivedAt)} · <span id="stop-coords">${coordsText(s)}</span></p>
     <div class="field"><label for="sn">${esc(t('stopName'))} *</label><input id="sn" maxlength="150" placeholder="${esc(t('stopNamePh'))}" value="${esc(s.name)}" autocomplete="off"></div>
     <section class="card">
-      <h3>📷 ${esc(t('photos'))}</h3>
+      <h3>${icon('camera')} ${esc(t('photos'))}</h3>
       <div class="thumbs" id="thumbs"></div>
       <div class="row gap">
-        <label class="btn"><input type="file" accept="image/*" capture="environment" id="ph-cam" hidden>📸 ${esc(t('takePhoto'))}</label>
-        <label class="btn ghost"><input type="file" accept="image/*" multiple id="ph-gal" hidden>🖼 ${esc(t('fromGallery'))}</label>
+        <label class="btn"><input type="file" accept="image/*" capture="environment" id="ph-cam" hidden>${icon('camera')} ${esc(t('takePhoto'))}</label>
+        <label class="btn soft"><input type="file" accept="image/*" multiple id="ph-gal" hidden>${icon('image')} ${esc(t('fromGallery'))}</label>
       </div>
     </section>
     <section class="card">
-      <h3>🎙 ${esc(t('audio'))}</h3>
+      <h3>${icon('mic')} ${esc(t('audio'))}</h3>
       <div id="audio-box"></div>
     </section>
     <p class="muted small">${esc(t('optionalNote'))}</p>
-    <button class="btn primary big" id="stop-save">💾 ${esc(t('saveStop'))}</button>
+    <button class="btn primary big" id="stop-save">${icon('check')} ${esc(t('saveStop'))}</button>
   </main>`;
   bindHeader(rerender);
   renderThumbs(); renderAudioBox();
@@ -300,7 +298,7 @@ function renderStopForm() {
 
 function renderThumbs() {
   const el = $('#thumbs'); if (!el) return;
-  el.innerHTML = stopDraft.photos.map((p, i) => `<div class="thumb"><img src="${p.url}" alt=""><button class="x" data-i="${i}" aria-label="${esc(t('delete'))}">✕</button></div>`).join('');
+  el.innerHTML = stopDraft.photos.map((p, i) => `<div class="thumb"><img src="${p.url}" alt=""><button class="x" data-i="${i}" aria-label="${esc(t('delete'))}">${icon('x')}</button></div>`).join('');
   $$('.x', el).forEach(b => b.addEventListener('click', () => { stopDraft.photos.splice(+b.dataset.i, 1); renderThumbs(); }));
 }
 
@@ -314,19 +312,19 @@ function renderAudioBox() {
   const a = stopDraft.audio;
   if (recorder) {
     el.innerHTML = `<div class="rec"><span class="rec-dot"></span> ${esc(t('recording'))} <b id="rec-time">00:00</b></div>
-      <button class="btn danger" id="rec-stop">⏹ ${esc(t('stopRec'))}</button>`;
+      <button class="btn danger" id="rec-stop">${icon('stop')} ${esc(t('stopRec'))}</button>`;
     $('#rec-stop').addEventListener('click', () => recorder?.stop());
     return;
   }
   if (a) {
     el.innerHTML = `<audio controls src="${a.url}"></audio><p class="muted small">${esc(a.name)} · ${(a.blob.size / 1048576).toFixed(1)} МБ</p>
-      <button class="btn ghost small" id="au-rm">✕ ${esc(t('removeAudio'))}</button>`;
+      <button class="btn ghost small" id="au-rm">${icon('x')} ${esc(t('removeAudio'))}</button>`;
     $('#au-rm').addEventListener('click', () => { stopDraft.audio = null; renderAudioBox(); });
     return;
   }
   el.innerHTML = `<div class="row gap">
-      <button class="btn" id="rec-start" ${window.MediaRecorder ? '' : 'disabled'}>⏺ ${esc(t('record'))}</button>
-      <label class="btn ghost"><input type="file" accept="audio/*" id="au-file" hidden>📎 ${esc(t('attachAudio'))}</label></div>`;
+      <button class="btn" id="rec-start" ${window.MediaRecorder ? '' : 'disabled'}>${icon('record')} ${esc(t('record'))}</button>
+      <label class="btn soft"><input type="file" accept="audio/*" id="au-file" hidden>${icon('clip')} ${esc(t('attachAudio'))}</label></div>`;
   $('#rec-start')?.addEventListener('click', startRec);
   $('#au-file').addEventListener('change', e => {
     const f = e.target.files?.[0]; if (!f) return;
@@ -391,13 +389,15 @@ function tickTimer() {
     if (!shift) return;
     const v = fmtDur(workedMs(), true);
     const a = $('#timer'); if (a) a.textContent = v;
-    const b = $('#timer-mini'); if (b) b.textContent = '⏱ ' + v;
+    const b = $('#timer-mini'); if (b) b.textContent = v;
+    const ring = $('#ring-fg');
+    if (ring) ring.style.strokeDashoffset = String(RING * (1 - Math.min(1, workedMs() / ((boot.settings.remindAfterHours || 5) * 3600000))));
   };
   upd(); uiTimer = setInterval(upd, 1000);
 }
 function renderGps(fix, denied = false) {
   const el = $('#gps'); if (!el) return;
-  el.textContent = denied ? '📍 ✕' : fix ? `📍 ${t('gpsOk', { m: fix.acc })}` : `📍 ${t('gpsWait')}`;
+  el.textContent = denied ? '—' : fix ? `±${fix.acc} ${t('m')}` : '…';
   el.className = 'gps ' + (denied ? 'bad' : fix && fix.acc <= 50 ? 'ok' : 'wait');
 }
 function renderDistance() {
@@ -411,8 +411,9 @@ async function stopsList(stops) {
   el.innerHTML = stops.map(s => {
     const pending = st.pendingRefs.has(s.id);
     return `<li class="stop-item">
-      <div><b>${esc(s.name)}</b><div class="muted small">${hm(s.arrivedAt)}${s.leftAt ? '–' + hm(s.leftAt) : ''} · ${s.photos ? '📷' + s.photos : ''} ${s.audio ? '🎙' : ''}</div></div>
-      <span class="up ${pending ? 'wait' : 'ok'}">${pending ? '⏳ ' + esc(t('waiting')) : '✓ ' + esc(t('uploaded'))}</span></li>`;
+      <span class="stop-ic">${icon('school')}</span>
+      <div class="grow"><b>${esc(s.name)}</b><div class="muted small">${hm(s.arrivedAt)}${s.leftAt ? '–' + hm(s.leftAt) : ''} ${s.photos ? icon('camera') + s.photos : ''} ${s.audio ? icon('mic') : ''}</div></div>
+      <span class="up ${pending ? 'wait' : 'ok'}">${pending ? icon('clock') + ' ' + esc(t('waiting')) : icon('check') + ' ' + esc(t('uploaded'))}</span></li>`;
   }).join('');
 }
 
@@ -426,6 +427,23 @@ function startReminderDue() {
   return hm(new Date()) >= b.settings.startReminderTime;
 }
 
+const RING = 2 * Math.PI * 92;
+function ring(inner) {
+  return `<div class="ring"><svg viewBox="0 0 200 200" aria-hidden="true"><circle class="ring-bg" cx="100" cy="100" r="92"/>
+    <circle class="ring-fg" id="ring-fg" cx="100" cy="100" r="92" stroke-dasharray="${RING}" stroke-dashoffset="${RING}"/></svg><div class="ring-in">${inner}</div></div>`;
+}
+function stat(ic, label, value, id = '') {
+  return `<div class="stat">${icon(ic)}<b ${id ? `id="${id}"` : ''}>${value}</b><span>${esc(label)}</span></div>`;
+}
+function bottomNav(active) {
+  return `<nav class="bottom-nav">
+    <a href="#/" class="${active === 'home' ? 'on' : ''}">${icon('home')}<span>${esc(t('navShift'))}</span></a>
+    <a href="#/history" class="${active === 'history' ? 'on' : ''}">${icon('calendar')}<span>${esc(t('navDays'))}</span></a>
+    <button type="button" id="nav-me">${icon('user')}<span>${esc(t('navProfile'))}</span></button>
+  </nav>`;
+}
+function bindNav() { $('#nav-me')?.addEventListener('click', () => openMenu(rerender)); }
+
 function renderHome() {
   const b = state.boot, u = b.user;
   const today = ymd();
@@ -436,21 +454,24 @@ function renderHome() {
     const lp = shift.pauses[shift.pauses.length - 1];
     body = `
     <section class="shift-card ${paused ? 'paused' : 'working'}">
-      <div class="shift-state">${paused ? '⏸ ' + esc(t('paused')) : '● ' + esc(t('working'))}</div>
-      <div class="timer" id="timer">00:00:00</div>
-      <div class="row center gap small">
-        ${showDist ? `<span>🚶 ${esc(t('distance'))}: <b id="dist">${fmtDist(shift.distanceM)}</b></span>` : ''}
-        <span id="gps" class="gps wait"></span>
+      <div class="shift-state"><span class="pulse"></span>${esc(t(paused ? 'paused' : 'working'))}</div>
+      ${ring(`<div class="timer" id="timer">00:00:00</div><div class="goal">${esc(t('shiftGoal', { h: b.settings.remindAfterHours || 5 }))}</div>`)}
+      ${paused ? `<p class="pause-info">${esc(t('pauseSince', { time: hm(lp.from), reason: t('pr_' + lp.reason) + (lp.comment ? ' — ' + lp.comment : '') }))}</p>
+        <button class="btn accent big" id="resume">${icon('play')} ${esc(t('resumeBtn'))}</button>` : `
+        <button class="btn accent big" id="add-stop">${icon('plus')} ${esc(t('addStop'))}</button>`}
+      <div class="row gap">
+        ${paused ? '' : `<button class="btn glass grow" id="pause">${icon('pause')} ${esc(t('pauseBtn'))}</button>`}
+        <button class="btn glass grow" id="end">${icon('stop')} ${esc(t('endShift'))}</button>
       </div>
-      ${paused ? `<p class="pause-info">${esc(t('pauseSince', { time: hm(lp.from), reason: t('pr_' + lp.reason) + (lp.comment ? ' — ' + lp.comment : '') }))}</p>` : ''}
     </section>
-    ${paused ? `
-      <button class="btn primary big" id="resume">▶ ${esc(t('resumeBtn'))}</button>
-      <button class="btn ghost" id="end">■ ${esc(t('endShift'))}</button>` : `
-      <button class="btn primary big" id="add-stop">＋ ${esc(t('addStop'))}</button>
-      <button class="btn danger big" id="alert">🚨 ${esc(t('alertBtn'))}</button>
-      <div class="row gap"><button class="btn grow" id="pause">⏸ ${esc(t('pauseBtn'))}</button><button class="btn ghost grow" id="end">■ ${esc(t('endShift'))}</button></div>
-      <p class="muted small center-text">📱 ${esc(t('keepOpen'))}</p>`}
+    ${paused ? '' : `<button class="btn danger big" id="alert">${icon('siren')} ${esc(t('alertBtn'))}</button>
+      <p class="muted small center-text">${esc(t('keepOpen'))}</p>`}
+    <div class="stats">
+      ${showDist ? stat('route', t('statDist'), fmtDist(shift.distanceM), 'dist') : ''}
+      ${stat('school', t('statStops'), shift.stops.length)}
+      ${stat('signal', t('statGps'), '<span id="gps" class="gps wait">…</span>')}
+    </div>
+    ${geoCard()}
     <h2>${esc(t('stopsToday'))}</h2>
     <ul class="stops" id="stops-list"></ul>
     <label class="check small"><input type="checkbox" id="show-dist" ${showDist ? 'checked' : ''}> ${esc(t('showDistance'))}</label>`;
@@ -460,28 +481,31 @@ function renderHome() {
     const ts = b.todayStatus || {};
     const wd = weekday(today), weekend = wd === 0 || wd === 6;
     let info = '';
-    if (last) info = `<div class="alert ok">✅ ${esc(t('todayWorked', { time: fmtDur(last.workedMs) }))}${last.auto ? ' ⚠' : ''}</div>`;
-    else if (off || ts.status === 'dayoff') info = `<div class="alert muted">⚪ ${esc(t('todayDayOff'))}</div>`;
-    else if (ts.status === 'holiday') info = `<div class="alert muted">⚪ ${esc(t('todayHoliday', { title: ts.reason }))}</div>`;
-    else if (weekend) info = `<div class="alert muted">⚪ ${esc(t('todayWeekend'))}</div>`;
-    if (startReminderDue() && !last) info += `<div class="alert warn">⏰ ${esc(t('startReminder', { time: b.settings.startReminderTime }))}</div>`;
+    if (last) info = `<div class="alert ok">${icon('check')} ${esc(t('todayWorked', { time: fmtDur(last.workedMs) }))}${last.auto ? ' ' + icon('alert') : ''}</div>`;
+    else if (off || ts.status === 'dayoff') info = `<div class="alert muted">${esc(t('todayDayOff'))}</div>`;
+    else if (ts.status === 'holiday') info = `<div class="alert muted">${esc(t('todayHoliday', { title: ts.reason }))}</div>`;
+    else if (weekend) info = `<div class="alert muted">${esc(t('todayWeekend'))}</div>`;
+    if (startReminderDue() && !last) info += `<div class="alert warn">${icon('clock')} ${esc(t('startReminder', { time: b.settings.startReminderTime }))}</div>`;
     body = `
     <section class="hello">
-      <h1>${esc(t('hello', { name: (u.fullName || u.name).split(' ')[1] || u.name }))}</h1>
-      <p class="muted">${esc(t('todayIs', { date: fmtDate(today, { weekday: 'long', day: 'numeric', month: 'long' }) }))}</p>
+      <p class="muted">${esc(fmtDate(today, { weekday: 'long', day: 'numeric', month: 'long' }))}</p>
+      <h1>${esc(t('hello', { name: u.firstName || u.name }))}</h1>
     </section>
     ${info}
-    <button class="btn primary huge" id="start">▶ ${esc(t('startShift'))}</button>
-    ${!weekend && !last ? (off || ts.status === 'dayoff'
-      ? `<button class="btn ghost" id="dayoff-cancel">${esc(t('dayOffCancel'))}</button>`
-      : `<button class="btn ghost" id="dayoff">⚪ ${esc(t('dayOffBtn'))}</button>`) : ''}
+    <section class="shift-card idle">
+      <button class="start-orb" id="start">${icon('play')}<span>${esc(t('startShift'))}</span></button>
+      ${!weekend && !last ? (off || ts.status === 'dayoff'
+        ? `<button class="btn glass" id="dayoff-cancel">${esc(t('dayOffCancel'))}</button>`
+        : `<button class="btn glass" id="dayoff">${icon('moon')} ${esc(t('dayOffBtn'))}</button>`) : ''}
+    </section>
+    ${geoCard()}
     ${last?.stops?.length ? `<h2>${esc(t('stopsToday'))}</h2><ul class="stops" id="stops-list"></ul>` : ''}`;
   }
   rootEl.innerHTML = `${header()}
-  <main class="screen">${body}
-    <nav class="links"><a href="#/history">📅 ${esc(t('myDays'))}</a></nav>
-  </main>`;
+  <main class="screen with-nav">${body}</main>${bottomNav('home')}`;
   bindHeader(rerender);
+  bindNav();
+  bindGeoCard();
   $('#start')?.addEventListener('click', startShift);
   $('#dayoff')?.addEventListener('click', askDayOff);
   $('#dayoff-cancel')?.addEventListener('click', cancelDayOff);
@@ -501,17 +525,18 @@ function renderHome() {
 
 // ---------- історія ----------
 async function renderHistory() {
-  rootEl.innerHTML = `${header()}<main class="screen">
-    <div class="row between"><a class="btn ghost small" href="#/">← ${esc(t('back'))}</a><h1>${esc(t('myDays'))}</h1><span></span></div>
-    <div id="hist"><div class="spinner"></div></div></main>`;
+  rootEl.innerHTML = `${header()}<main class="screen with-nav">
+    <h1>${esc(t('myDays'))}</h1>
+    <div id="hist"><div class="spinner"></div></div></main>${bottomNav('history')}`;
   bindHeader(rerender);
+  bindNav();
   try {
     const r = await call('feed', { from: addDays(ymd(), -30), to: ymd() });
     $('#hist').innerHTML = `<ul class="day-list">${r.days.map(d => {
       const p = d.people[0];
       return `<li class="day-card"><div class="day-date">${esc(fmtDate(d.date))}${d.holiday ? ` <span class="muted small">· ${esc(d.holiday)}</span>` : ''}</div>
         <div class="row wrap gap">${statusChip(p.status)}${flagChips(p.flags)}</div>
-        ${p.workedMs ? `<div class="muted small">⏱ ${fmtDur(p.workedMs)} · 🏫 ${p.stops} · 🚶 ${fmtDist(p.distanceM)}</div>` : ''}</li>`;
+        ${p.workedMs ? `<div class="muted small metrics">${icon('clock')} ${fmtDur(p.workedMs)} ${icon('school')} ${p.stops} ${icon('route')} ${fmtDist(p.distanceM)}</div>` : ''}</li>`;
     }).join('')}</ul>`;
   } catch (e) { $('#hist').innerHTML = `<div class="alert bad">${esc(errText(e))}</div>`; }
 }
@@ -534,7 +559,7 @@ export function render(el, b) {
     shift = { ...b.openShift, date: ymd(new Date(b.openShift.startedAt)), endedAt: null, lastPos: null, lastAliveAt: new Date().toISOString(), trackSeq: Math.floor(Date.now() / 1000), buf: [], stops: [], currentStopId: null, reminded: false };
     saveShift(shift);
   }
-  if (shift && b.autoClosedIds?.includes(shift.id)) { endShift(true, shift.lastPointAt || new Date().toISOString()); modal({ title: '⚠', body: `<p>${esc(t('shiftAutoClosed'))}</p>`, actions: [{ label: t('close') }] }); return; }
+  if (shift && b.autoClosedIds?.includes(shift.id)) { endShift(true, shift.lastPointAt || new Date().toISOString()); modal({ title: t('shift'), body: `<p>${esc(t('shiftAutoClosed'))}</p>`, actions: [{ label: t('close') }] }); return; }
   if (shift && !shift.endedAt) {
     checkGap();
     if (!isPaused()) startWatch();

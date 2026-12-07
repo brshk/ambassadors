@@ -1,4 +1,5 @@
 import { t, getLang } from './i18n.js';
+import { icon } from './icons.js';
 
 export const TZ = 'Europe/Kyiv';
 export const $ = (sel, root = document) => root.querySelector(sel);
@@ -41,14 +42,13 @@ export function haversine(a, b) {
   return 2 * R * Math.asin(Math.sqrt(h));
 }
 
-export const STATUS_ICON = { worked: '✅', active: '🟢', dayoff: '⚪', weekend: '⚪', holiday: '⚪', missed: '❌', pending: '⏳', future: '·', none: '·' };
-export const FLAG_ICON = { paused: '⏸', auto: '⚠', gap: '📡', manual: '✎', open: '⚠' };
+export const FLAG_ICON = { paused: 'pause', auto: 'alert', gap: 'signal', manual: 'edit', open: 'alert' };
 
 export function statusChip(status) {
-  return `<span class="chip st-${esc(status)}">${STATUS_ICON[status] || ''} ${esc(t('st_' + status))}</span>`;
+  return `<span class="chip st-${esc(status)}">${esc(t('st_' + status))}</span>`;
 }
 export function flagChips(flags = []) {
-  return flags.map(f => `<span class="flag fl-${esc(f)}" title="${esc(t('fl_' + f))}">${FLAG_ICON[f] || ''} ${esc(t('fl_' + f))}</span>`).join('');
+  return flags.map(f => `<span class="flag fl-${esc(f)}" title="${esc(t('fl_' + f))}">${icon(FLAG_ICON[f] || 'alert')} ${esc(t('fl_' + f))}</span>`).join('');
 }
 
 // ---------- toast & modal ----------
@@ -74,7 +74,7 @@ export function modal({ title = '', body = '', actions = [], onClose, wide = fal
   wrap.className = 'modal-wrap';
   wrap.innerHTML = `
     <div class="modal ${wide ? 'wide' : ''}" role="dialog" aria-modal="true">
-      ${title ? `<div class="modal-head"><h2>${esc(title)}</h2><button class="icon-btn" data-close aria-label="${esc(t('close'))}">✕</button></div>` : ''}
+      ${title ? `<div class="modal-head"><h2>${esc(title)}</h2><button class="icon-btn" data-close aria-label="${esc(t('close'))}">${icon('x')}</button></div>` : ''}
       <div class="modal-body">${body}</div>
       ${actions.length ? `<div class="modal-actions">${actions.map((a, i) => `<button class="btn ${a.kind || ''}" data-act="${i}">${esc(a.label)}</button>`).join('')}</div>` : ''}
     </div>`;

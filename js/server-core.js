@@ -10,7 +10,7 @@ var AppCore = (function () {
   'use strict';
 
   var TABLES = {
-    users:     { sheet: 'Користувачі',      key: 'email', cols: ['email', 'fullName', 'googleName', 'city', 'role', 'cities', 'active', 'corporate', 'consentAt', 'lang', 'createdAt', 'createdBy', 'lastLoginAt'] },
+    users:     { sheet: 'Користувачі',      key: 'email', cols: ['email', 'fullName', 'googleName', 'city', 'role', 'cities', 'active', 'corporate', 'consentAt', 'lang', 'createdAt', 'createdBy', 'lastLoginAt', 'lastName', 'firstName', 'middleName', 'phone'] },
     logins:    { sheet: 'Входи',            key: null,    cols: ['at', 'event', 'email', 'googleName', 'fullName', 'city', 'role', 'corporate', 'hd', 'device'] },
     sessions:  { sheet: 'Сесії',            key: 'token', cols: ['token', 'email', 'createdAt', 'lastSeenAt', 'device', 'revoked'] },
     shifts:    { sheet: 'Зміни',            key: 'id',    cols: ['id', 'email', 'city', 'date', 'startedAt', 'endedAt', 'pauses', 'distanceM', 'autoClosed', 'trackingGaps', 'lastPointAt', 'reminded', 'updatedAt'] },
@@ -20,7 +20,12 @@ var AppCore = (function () {
     daysOff:   { sheet: 'Вихідні',          key: 'key',   cols: ['key', 'email', 'date', 'reason', 'at'] },
     holidays:  { sheet: 'Неробочі періоди', key: 'id',    cols: ['id', 'from', 'to', 'title', 'cities', 'createdBy'] },
     overrides: { sheet: 'Ручні статуси',    key: 'key',   cols: ['key', 'email', 'date', 'status', 'by', 'at'] },
-    settings:  { sheet: 'Налаштування',     key: 'key',   cols: ['key', 'value'] }
+    settings:  { sheet: 'Налаштування',     key: 'key',   cols: ['key', 'value'] },
+    // Накопичувальні аркуші для людей: кожна дія окремим рядком і підсумок дня по кожній людині.
+    events:    { sheet: 'Журнал подій',     key: null,    cols: ['date', 'time', 'event', 'fullName', 'email', 'city', 'role', 'details', 'lat', 'lng', 'map', 'device'],
+      titles: ['Дата', 'Час', 'Подія', 'ПІБ', 'Пошта', 'Місто', 'Роль', 'Подробиці', 'Широта', 'Довгота', 'На карті', 'Пристрій'] },
+    report:    { sheet: 'Звіт по днях',     key: 'key',   cols: ['key', 'date', 'city', 'fullName', 'email', 'phone', 'status', 'start', 'end', 'workedHours', 'pauseMin', 'distanceKm', 'stops', 'places', 'photos', 'audio', 'gaps', 'autoClosed', 'updatedAt'],
+      titles: ['Ключ', 'Дата', 'Місто', 'ПІБ', 'Пошта', 'Телефон', 'Статус', 'Початок', 'Кінець', 'Годин роботи', 'Пауза, хв', 'Відстань, км', 'Зупинок', 'Де був', 'Фото', 'Аудіо', 'Перерв GPS', 'Автозавершення', 'Оновлено'] }
   };
 
   // 12 міст проєкту; адміністратор може змінити список у налаштуваннях.
@@ -95,12 +100,22 @@ var AppCore = (function () {
   function displayName(u) { return (u && (u.fullName || u.googleName || u.email)) || ''; }
   function publicUser(u) {
     return {
-      email: u.email, fullName: u.fullName, googleName: u.googleName, name: displayName(u), city: u.city, role: u.role,
+      email: u.email, fullName: u.fullName, lastName: u.lastName || '', firstName: u.firstName || '', middleName: u.middleName || '', phone: u.phone || '', googleName: u.googleName, name: displayName(u), city: u.city, role: u.role,
       cities: J(u.cities, []), active: truthy(u.active), corporate: truthy(u.corporate), consent: !!u.consentAt,
       lang: u.lang || '', createdAt: u.createdAt, lastLoginAt: u.lastLoginAt
     };
   }
-  function needsProfile(u) { return !u.fullName || (u.role === 'ambassador' && (!u.city || !u.consentAt)); }
+  function needsProfile(u) { return !u.lastName || !u.firstName || !u.middleName || !u.phone || !u.city || (u.role === 'ambassador' && !u.consentAt); }
+  function cleanName(v) {
+    var x = clean(v, 60);
+    return /^[A-Za-zА-Яа-яЁёІіЇїЄєҐґ'’ʼ\- ]{2,}$/.test(x) ? x : '';
+  }
+  function cleanPhone(v) {
+    var d = String(v || '').replace(/[^\d+]/g, '');
+    if (/^0\d{9}$/.test(d)) return '+38' + d;
+    if (/^380\d{9}$/.test(d)) return '+' + d;
+    return /^\+\d{10,15}$/.test(d) ? d : '';
+  }
   function isCorporate(ctx, email, hd) {
     var domain = email.split('@')[1] || '';
     var list = String(settings(ctx).corporateDomains || '').toLowerCase().split(/[\s,;]+/).filter(Boolean);
@@ -132,8 +147,65 @@ var AppCore = (function () {
     return { user: u, session: s };
   }
 
+  var EVENT_NAMES = {
+    login: 'Вхід', logout: 'Вихід', profile: 'Анкету заповнено', blocked: 'Спроба входу (заблокований)',
+    shiftStart: 'Початок зміни', pause: 'Пауза', resume: 'Продовження після паузи', shiftEnd: 'Кінець зміни', autoClose: 'Автозавершення зміни',
+    gps: 'Місцезнаходження', stop: 'Прибуття на зупинку', leave: 'Відхід із зупинки', photo: 'Фото', audio: 'Аудіо',
+    dayOff: 'Вихідний', dayOffCancel: 'Вихідний скасовано',
+    gpsGranted: 'Дозвіл на геодані надано', gpsDenied: 'Дозвіл на геодані відхилено', install: 'Застосунок встановлено на телефон',
+    userSaved: 'Адмін: змінено користувача', holidaySaved: 'Адмін: неробочий період', holidayDeleted: 'Адмін: видалено неробочий період',
+    dayStatus: 'Адмін: статус дня', settingsSaved: 'Адмін: змінено налаштування'
+  };
+  var PAUSE_NAMES = { alert: 'Повітряна тривога', personal: 'Особисті справи', tech: 'Технічна проблема', other: 'Інше' };
+  var STATUS_NAMES = { worked: 'Відпрацював', active: 'На зміні', dayoff: 'Вихідний', holiday: 'Неробочий період', missed: 'Пропуск', none: '' };
+
+  function hasCoords(lat, lng) {
+    return lat !== '' && lng !== '' && lat !== null && lng !== null && lat !== undefined && lng !== undefined && isFinite(+lat) && isFinite(+lng) && Math.abs(+lat) <= 90 && Math.abs(+lng) <= 180;
+  }
+  /** Рядок у «Журнал подій». o: {at, details, lat, lng, device} */
+  function journal(ctx, event, u, o) {
+    o = o || {};
+    var when = o.at && !isNaN(Date.parse(o.at)) ? new Date(Date.parse(o.at)) : ctx.env.now();
+    var coords = hasCoords(o.lat, o.lng), lat = coords ? (+o.lat).toFixed(5) : '', lng = coords ? (+o.lng).toFixed(5) : '';
+    ctx.add('events', {
+      date: ctx.env.ymd(when), time: ctx.env.hm(when), event: EVENT_NAMES[event] || event, fullName: displayName(u), email: u.email,
+      city: u.city || '', role: u.role || '', details: clean(o.details, 400), lat: lat, lng: lng,
+      map: coords ? 'https://maps.google.com/?q=' + lat + ',' + lng : '', device: clean(o.device, 120)
+    });
+  }
+
+  /** Перераховує рядок «Звіт по днях» для людини за дату. */
+  function updateReport(ctx, email, date) {
+    var u = ctx.get('users', email); if (!u) return;
+    var shs = ctx.all('shifts').filter(function (x) { return x.email === email && x.date === date; })
+      .sort(function (a, b) { return ms(a.startedAt) - ms(b.startedAt); });
+    var stops = ctx.all('stops').filter(function (x) { return x.email === email && x.date === date; })
+      .sort(function (a, b) { return ms(a.arrivedAt) - ms(b.arrivedAt); });
+    var files = stops.length ? ctx.where('files', 'stopId', stops.map(function (x) { return x.id; })) : [];
+    var key = email + '|' + date, ov = ctx.get('overrides', key), off = ctx.get('daysOff', key), hol = holidayIn(cityHolidays(ctx, u.city, date, date), date);
+    var nowMs = ctx.env.now().getTime(), worked = 0, paused = 0, dist = 0, gaps = 0, open = false, auto = false, end = 0;
+    shs.forEach(function (x) {
+      worked += workedMs(x, nowMs); paused += pausedMs(x, x.endedAt ? ms(x.endedAt) : nowMs);
+      dist += +x.distanceM || 0; gaps += +x.trackingGaps || 0;
+      if (!x.endedAt) open = true; else end = Math.max(end, ms(x.endedAt));
+      if (truthy(x.autoClosed)) auto = true;
+    });
+    var status = ov ? ov.status : shs.length ? (open ? 'active' : 'worked') : hol ? 'holiday' : off ? 'dayoff' : 'none';
+    ctx.put('report', {
+      key: key, date: date, city: shs.length ? shs[0].city : u.city, fullName: displayName(u), email: email, phone: u.phone || '',
+      status: STATUS_NAMES[status] || status,
+      start: shs.length ? ctx.env.hm(new Date(ms(shs[0].startedAt))) : '', end: !open && end ? ctx.env.hm(new Date(end)) : '',
+      workedHours: shs.length ? (worked / 36e5).toFixed(2).replace('.', ',') : '', pauseMin: shs.length ? String(Math.round(paused / 6e4)) : '',
+      distanceKm: shs.length ? (dist / 1000).toFixed(2).replace('.', ',') : '', stops: String(stops.length),
+      places: clean(stops.map(function (x) { return x.name; }).join('; '), 1000),
+      photos: String(files.filter(function (f) { return f.kind === 'photo'; }).length), audio: String(files.filter(function (f) { return f.kind === 'audio'; }).length),
+      gaps: shs.length ? String(gaps) : '', autoClosed: auto ? 'так' : '', updatedAt: ctx.env.ymd(ctx.env.now()) + ' ' + ctx.env.hm(ctx.env.now())
+    });
+  }
+
   function logEvent(ctx, event, u, extra, device) {
     extra = extra || {};
+    journal(ctx, event, u, { device: device, details: event === 'profile' ? 'тел. ' + u.phone : '' });
     ctx.add('logins', {
       at: ctx.nowIso(), event: event, email: u.email, googleName: u.googleName || extra.googleName || '', fullName: u.fullName || '',
       city: u.city || '', role: u.role || '', corporate: u.corporate, hd: extra.hd || '', device: clean(device, 180)
@@ -149,13 +221,12 @@ var AppCore = (function () {
     var u = ctx.get('users', email);
     if (!u) {
       u = {
-        email: email, fullName: corporate ? clean(info.name, 120) : '', googleName: clean(info.name, 120), city: '',
+        email: email, fullName: '', googleName: clean(info.name, 120), city: '',
         role: 'ambassador', cities: '[]', active: '1', corporate: corporate ? '1' : '', consentAt: '', lang: '',
         createdAt: now, createdBy: 'self', lastLoginAt: ''
       };
     } else {
       u = JSON.parse(JSON.stringify(u));
-      if (!u.fullName && corporate && info.name) u.fullName = clean(info.name, 120);
     }
     if (isSuperEmail(ctx, email)) { u.role = 'superadmin'; u.active = '1'; }
     u.googleName = clean(info.name, 120) || u.googleName;
@@ -179,16 +250,18 @@ var AppCore = (function () {
   }
 
   function saveProfile(ctx, p, u, s, req) {
-    var fullName = clean(p.fullName, 120);
-    if (fullName.length < 3) throw AppError('bad_request', 'fullName');
+    var last = cleanName(p.lastName), first = cleanName(p.firstName), middle = cleanName(p.middleName), phone = cleanPhone(p.phone);
+    if (!last) throw AppError('bad_request', 'lastName');
+    if (!first) throw AppError('bad_request', 'firstName');
+    if (!middle) throw AppError('bad_request', 'middleName');
+    if (!phone) throw AppError('bad_request', 'phone');
     var city = clean(p.city, 80);
-    if (u.role === 'ambassador') {
-      if (cityList(ctx).indexOf(city) < 0) throw AppError('bad_request', 'city');
-      if (!p.consent && !u.consentAt) throw AppError('bad_request', 'consent');
-    }
+    if (cityList(ctx).indexOf(city) < 0) throw AppError('bad_request', 'city');
+    if (u.role === 'ambassador' && !p.consent && !u.consentAt) throw AppError('bad_request', 'consent');
     var nu = JSON.parse(JSON.stringify(u));
-    nu.fullName = fullName;
-    if (city) nu.city = city;
+    nu.lastName = last; nu.firstName = first; nu.middleName = middle; nu.phone = phone;
+    nu.fullName = last + ' ' + first + ' ' + middle;
+    nu.city = city;
     if (p.consent && !nu.consentAt) nu.consentAt = ctx.nowIso();
     if (p.lang === 'uk' || p.lang === 'ru') nu.lang = p.lang;
     ctx.put('users', nu);
@@ -226,6 +299,7 @@ var AppCore = (function () {
     if (ex && ex.email !== u.email) throw AppError('forbidden');
     var sh = ex ? JSON.parse(JSON.stringify(ex)) : { id: id, email: u.email, city: u.city, date: ctx.env.ymd(new Date(startedAt)), autoClosed: '', reminded: '' };
     var serverClosed = ex && truthy(ex.autoClosed) && ex.endedAt;
+    var oldPauses = ex ? J(ex.pauses, []) : [], oldEnd = ex ? ex.endedAt : '';
     sh.startedAt = startedAt;
     sh.pauses = cleanPauses(p.pauses);
     sh.distanceM = Math.max(0, Math.round(+p.distanceM || 0));
@@ -240,6 +314,15 @@ var AppCore = (function () {
     if (p.reminded) sh.reminded = '1';
     sh.updatedAt = ctx.nowIso();
     ctx.put('shifts', sh);
+    if (!ex) journal(ctx, 'shiftStart', u, { at: sh.startedAt, lat: p.startLat, lng: p.startLng });
+    sh.pauses.forEach(function (x, i) {
+      var old = oldPauses[i];
+      if (!old) journal(ctx, 'pause', u, { at: x.from, details: PAUSE_NAMES[x.reason] + (x.comment ? ': ' + x.comment : '') });
+      if (x.to && (!old || !old.to) && x.to !== sh.endedAt) journal(ctx, 'resume', u, { at: x.to });
+    });
+    if (sh.endedAt && !oldEnd) journal(ctx, 'shiftEnd', u, { at: sh.endedAt, lat: p.endLat, lng: p.endLng,
+      details: 'відпрацьовано ' + Math.round(workedMs(sh, ms(sh.endedAt)) / 6e4) + ' хв, ' + (sh.distanceM / 1000).toFixed(1) + ' км' });
+    updateReport(ctx, u.email, sh.date);
     return { id: sh.id, endedAt: sh.endedAt || '', autoClosed: truthy(sh.autoClosed) };
   }
 
@@ -256,7 +339,12 @@ var AppCore = (function () {
     var pts = (Array.isArray(p.points) ? p.points : []).slice(0, 2000).map(function (x) {
       return [Math.round(+x[0]) || 0, Math.round(+x[1] * 1e5) / 1e5, Math.round(+x[2] * 1e5) / 1e5, Math.round(+x[3] || 0)];
     }).filter(function (x) { return x[0] && isFinite(x[1]) && isFinite(x[2]) && Math.abs(x[1]) <= 90 && Math.abs(x[2]) <= 180; });
-    ctx.put('track', { key: sh.id + '#' + seq, shiftId: sh.id, seq: seq, points: pts });
+    var key = sh.id + '#' + seq, isNew = !ctx.where('track', 'key', [key]).length;
+    ctx.put('track', { key: key, shiftId: sh.id, seq: seq, points: pts });
+    if (isNew && pts.length) {
+      var lp = pts[pts.length - 1];
+      journal(ctx, 'gps', u, { at: new Date(lp[0]).toISOString(), lat: lp[1], lng: lp[2], details: 'точність ±' + lp[3] + ' м, точок у пачці: ' + pts.length });
+    }
     return true;
   }
 
@@ -266,12 +354,16 @@ var AppCore = (function () {
     var name = clean(p.name, 150); if (!name) throw AppError('bad_request', 'name');
     var ex = ctx.get('stops', id);
     if (ex && ex.email !== u.email) throw AppError('forbidden');
-    ctx.put('stops', {
+    var oldLeft = ex ? ex.leftAt : '';
+    var row = ctx.put('stops', {
       id: id, shiftId: sh.id, email: u.email, city: sh.city, date: sh.date, name: name,
       arrivedAt: validIso(p.arrivedAt), leftAt: validIso(p.leftAt),
       lat: isFinite(+p.lat) && p.lat !== null && p.lat !== '' ? +p.lat : '', lng: isFinite(+p.lng) && p.lng !== null && p.lng !== '' ? +p.lng : '',
       updatedAt: ctx.nowIso()
     });
+    if (!ex) journal(ctx, 'stop', u, { at: row.arrivedAt, details: name, lat: row.lat, lng: row.lng });
+    if (row.leftAt && !oldLeft) journal(ctx, 'leave', u, { at: row.leftAt, details: name });
+    updateReport(ctx, u.email, sh.date);
     return true;
   }
 
@@ -293,6 +385,8 @@ var AppCore = (function () {
     var fileName = base + '.' + ext;
     var driveId = ctx.env.saveFile({ path: [st.city, st.date, displayName(u)], name: fileName, mime: mime, base64: p.data });
     ctx.put('files', { id: id, stopId: st.id, kind: kind, name: fileName, mime: mime, size: size, driveId: driveId, createdAt: ctx.nowIso() });
+    journal(ctx, kind, u, { details: st.name + ' · ' + fileName, lat: st.lat, lng: st.lng });
+    updateReport(ctx, u.email, st.date);
     return { id: id };
   }
 
@@ -309,8 +403,20 @@ var AppCore = (function () {
   function setDayOff(ctx, p, u) {
     if (!isYmd(p.date)) throw AppError('bad_request', 'date');
     var key = u.email + '|' + p.date;
-    if (p.cancel) { if (ctx.get('daysOff', key)) ctx.del('daysOff', key); return true; }
+    if (p.cancel) {
+      if (ctx.get('daysOff', key)) { ctx.del('daysOff', key); journal(ctx, 'dayOffCancel', u, { details: p.date }); updateReport(ctx, u.email, p.date); }
+      return true;
+    }
     ctx.put('daysOff', { key: key, email: u.email, date: p.date, reason: clean(p.reason, 300), at: ctx.nowIso() });
+    journal(ctx, 'dayOff', u, { details: p.date + (p.reason ? ': ' + clean(p.reason, 300) : '') });
+    updateReport(ctx, u.email, p.date);
+    return true;
+  }
+
+  // ---------- події з телефона (дозвіл на GPS, встановлення) ----------
+  function clientEvent(ctx, p, u, s, req) {
+    if (['gpsGranted', 'gpsDenied', 'install'].indexOf(p.type) < 0) throw AppError('bad_request', 'type');
+    journal(ctx, p.type, u, { details: p.accuracy ? 'точність ±' + Math.round(+p.accuracy) + ' м' : '', device: req.device });
     return true;
   }
 
@@ -502,6 +608,7 @@ var AppCore = (function () {
     if (!truthy(nu.active)) {
       ctx.all('sessions').filter(function (s) { return s.email === email && !truthy(s.revoked); }).forEach(function (s) { s.revoked = '1'; ctx.put('sessions', s); });
     }
+    journal(ctx, 'userSaved', u, { details: email + ', роль: ' + nu.role + (truthy(nu.active) ? '' : ', деактивовано') });
     return publicUser(nu);
   }
 
@@ -515,17 +622,27 @@ var AppCore = (function () {
     var h = { id: clean(p.id, 64) || ctx.env.uuid(), from: p.from, to: p.to, title: clean(p.title, 120) || '—',
       cities: (Array.isArray(p.cities) ? p.cities : []).filter(function (c) { return cities.indexOf(c) >= 0; }), createdBy: u.email };
     ctx.put('holidays', h);
+    journal(ctx, 'holidaySaved', u, { details: h.title + ', ' + h.from + ' – ' + h.to });
     return true;
   }
-  function deleteHoliday(ctx, p) { if (ctx.get('holidays', p.id)) ctx.del('holidays', p.id); return true; }
+  function deleteHoliday(ctx, p, u) {
+    var h = ctx.get('holidays', p.id);
+    if (h) { journal(ctx, 'holidayDeleted', u, { details: h.title }); ctx.del('holidays', p.id); }
+    return true;
+  }
 
   function setDayStatus(ctx, p, u) {
     if (!isYmd(p.date)) throw AppError('bad_request', 'date');
     var target = ctx.get('users', clean(p.email, 120).toLowerCase()); if (!target) throw AppError('not_found');
     var key = target.email + '|' + p.date;
-    if (!p.status) { if (ctx.get('overrides', key)) ctx.del('overrides', key); return true; }
+    if (!p.status) {
+      if (ctx.get('overrides', key)) ctx.del('overrides', key);
+      journal(ctx, 'dayStatus', u, { details: target.email + ' ' + p.date + ': автоматичний' }); updateReport(ctx, target.email, p.date); return true;
+    }
     if (DAY_STATUSES.indexOf(p.status) < 0) throw AppError('bad_request', 'status');
     ctx.put('overrides', { key: key, email: target.email, date: p.date, status: p.status, by: u.email, at: ctx.nowIso() });
+    journal(ctx, 'dayStatus', u, { details: target.email + ' ' + p.date + ': ' + (STATUS_NAMES[p.status] || p.status) });
+    updateReport(ctx, target.email, p.date);
     return true;
   }
 
@@ -534,7 +651,7 @@ var AppCore = (function () {
     return { cities: cityList(ctx), remindAfterHours: s.remindAfterHours, startReminderTime: s.startReminderTime, autoCloseTime: s.autoCloseTime,
       corporateDomains: s.corporateDomains, emailReminders: truthy(s.emailReminders), spreadsheetUrl: ctx.env.spreadsheetUrl || '', driveUrl: ctx.env.driveUrl || '' };
   }
-  function saveSettings(ctx, p) {
+  function saveSettings(ctx, p, u) {
     var out = {};
     if (Array.isArray(p.cities)) {
       var cs = []; p.cities.forEach(function (c) { c = clean(c, 80); if (c && cs.indexOf(c) < 0) cs.push(c); });
@@ -548,6 +665,7 @@ var AppCore = (function () {
     if (p.emailReminders !== undefined) out.emailReminders = p.emailReminders ? '1' : '';
     for (var k in out) ctx.put('settings', { key: k, value: out[k] });
     ctx._settings = null;
+    journal(ctx, 'settingsSaved', u, { details: Object.keys(out).join(', ') });
     return getSettings(ctx);
   }
 
@@ -562,6 +680,7 @@ var AppCore = (function () {
     bootstrap:    { incomplete: true, fn: bootstrap },
     saveProfile:  { incomplete: true, fn: saveProfile },
     setLang:      { incomplete: true, fn: setLang },
+    clientEvent:  { incomplete: true, fn: clientEvent },
     logout:       { incomplete: true, fn: logout },
     syncShift:    { role: 'ambassador', fn: syncShift },
     addTrack:     { role: 'ambassador', fn: addTrack },
@@ -615,6 +734,8 @@ var AppCore = (function () {
         var pauses = J(c.pauses, []); pauses.forEach(function (x) { if (!x.to) x.to = endIso; });
         c.pauses = pauses; c.endedAt = endIso; c.autoClosed = '1'; c.updatedAt = ctx.nowIso();
         ctx.put('shifts', c); report.autoClosed++;
+        var who = ctx.get('users', c.email);
+        if (who) { journal(ctx, 'autoClose', who, { at: endIso }); updateReport(ctx, c.email, c.date); }
         return;
       }
       if (truthy(s.emailReminders) && env.sendMail && !truthy(sh.reminded) && workedMs(sh, now) >= (+s.remindAfterHours || 5) * 36e5) {

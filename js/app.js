@@ -3,6 +3,9 @@ import { call, DEMO, getToken, setToken, setAuthLostHandler, demoReset } from '.
 import { $, esc, toast, errText, modal } from './util.js';
 import { onQueueChange, stats, kick, clearAll } from './queue.js';
 import { seedDemo, DEMO_USERS } from './demo.js';
+import { icon, LOGO } from './icons.js';
+import { installCard, bindInstall } from './install.js';
+import { geoCard, bindGeoCard } from './geo.js';
 import * as Amb from './amb.js';
 import * as Admin from './admin.js';
 
@@ -11,20 +14,8 @@ export const state = { boot: null };
 const root = () => $('#app');
 
 // ---------- PWA ----------
-let installEvt = null;
-window.addEventListener('beforeinstallprompt', e => { e.preventDefault(); installEvt = e; renderInstall(); });
 if ('serviceWorker' in navigator && location.protocol !== 'file:') {
   navigator.serviceWorker.register('sw.js').catch(() => {});
-}
-function isStandalone() { return matchMedia('(display-mode: standalone)').matches || navigator.standalone; }
-function renderInstall() {
-  const el = $('#install-slot'); if (!el) return;
-  if (isStandalone()) { el.innerHTML = ''; return; }
-  const ios = /iPhone|iPad/.test(navigator.userAgent);
-  if (installEvt) el.innerHTML = `<button class="btn ghost small" id="install-btn">📲 ${esc(t('install'))}</button>`;
-  else if (ios) el.innerHTML = `<p class="muted small">📲 ${esc(t('installIos'))}</p>`;
-  else el.innerHTML = '';
-  $('#install-btn')?.addEventListener('click', async () => { installEvt.prompt(); await installEvt.userChoice; installEvt = null; renderInstall(); });
 }
 
 // ---------- shell ----------
@@ -40,47 +31,53 @@ function bindLang(rootEl, rerender) {
   }));
 }
 
-/** Шапка застосунку: ім'я, роль, статус синхронізації, меню. */
+const initials = u => ((u?.firstName?.[0] || u?.name?.[0] || '') + (u?.lastName?.[0] || '')).toUpperCase();
+
+/** Шапка застосунку: аватар, ім'я, статус синхронізації, меню. */
 export function header(extra = '') {
   const u = state.boot?.user;
   return `
-  ${DEMO ? `<div class="demo-bar">🧪 ${esc(t('demoBanner'))}</div>` : ''}
+  ${DEMO ? `<div class="demo-bar">${esc(t('demoBanner'))}</div>` : ''}
   <header class="topbar">
+    <button class="avatar" id="menu-btn" aria-label="${esc(t('navProfile'))}">${esc(initials(u))}</button>
     <div class="who">
-      <div class="who-name">${esc(u?.name || '')}</div>
+      <div class="who-name">${esc(u?.firstName ? u.firstName + ' ' + u.lastName : u?.name || '')}</div>
       <div class="who-sub">${esc(t('role_' + (u?.role || 'ambassador')))}${u?.city && u.role === 'ambassador' ? ' · ' + esc(u.city) : ''}</div>
     </div>
     ${extra}
     <span id="sync-pill" class="sync-pill" hidden></span>
-    <button class="icon-btn" id="menu-btn" aria-label="Menu">☰</button>
   </header>`;
 }
 
-export function bindHeader(rerender) {
-  $('#menu-btn')?.addEventListener('click', () => {
-    const u = state.boot?.user;
-    const m = modal({
-      title: u?.name || '',
-      body: `<p class="muted">${esc(u?.email || '')}</p>
-        <div class="field"><label>${esc(t('language'))}</label>${langSwitch()}</div>
-        <div id="install-slot"></div>
-        ${DEMO ? `<hr><button class="btn ghost small" id="demo-reset">${esc(t('demoReset'))}</button>` : ''}`,
-      actions: [{ label: t('logout'), kind: 'danger', value: 'logout' }],
-      onClose: v => { if (v === 'logout') logout(); }
-    });
-    renderInstall();
-    bindLang(m.el, () => { m.close(); rerender(); });
-    m.el.querySelector('#demo-reset')?.addEventListener('click', async () => {
-      demoReset(); await clearAll(); localStorage.removeItem('shift'); setToken(''); location.hash = ''; location.reload();
-    });
+export function openMenu(rerender) {
+  const u = state.boot?.user;
+  const m = modal({
+    title: u?.name || '',
+    body: `<p class="muted">${esc(u?.email || '')}${u?.phone ? '<br>' + esc(u.phone) : ''}</p>
+      <div class="field"><label>${esc(t('language'))}</label>${langSwitch()}</div>
+      <button class="btn soft wide" id="edit-me">${icon('edit')} ${esc(t('editProfile'))}</button>
+      ${installCard()}
+      ${DEMO ? `<hr><button class="btn ghost small" id="demo-reset">${esc(t('demoReset'))}</button>` : ''}`,
+    actions: [{ label: t('logout'), kind: 'danger', value: 'logout' }],
+    onClose: v => { if (v === 'logout') logout(); }
   });
+  bindInstall();
+  bindLang(m.el, () => { m.close(); rerender(); });
+  m.el.querySelector('#edit-me').addEventListener('click', () => { m.close(); renderProfile(); });
+  m.el.querySelector('#demo-reset')?.addEventListener('click', async () => {
+    demoReset(); await clearAll(); localStorage.removeItem('shift'); setToken(''); location.hash = ''; location.reload();
+  });
+}
+
+export function bindHeader(rerender) {
+  $('#menu-btn')?.addEventListener('click', () => openMenu(rerender));
   updateSyncPill();
 }
 
 async function updateSyncPill(st) {
   const el = $('#sync-pill'); if (!el) return;
   st = st || await stats();
-  if (!navigator.onLine) { el.hidden = false; el.className = 'sync-pill off'; el.textContent = '⚡ offline' + (st.pending ? ` · ${st.pending}` : ''); el.title = t('offline'); return; }
+  if (!navigator.onLine) { el.hidden = false; el.className = 'sync-pill off'; el.textContent = 'offline' + (st.pending ? ` · ${st.pending}` : ''); el.title = t('offline'); return; }
   if (st.pending) { el.hidden = false; el.className = 'sync-pill wait'; el.textContent = `⇡ ${st.pending}`; el.title = t('pendingUploads', { n: st.pending }); return; }
   if (st.failed) { el.hidden = false; el.className = 'sync-pill bad'; el.textContent = `! ${st.failed}`; el.title = t('syncFailed', { n: st.failed }); return; }
   el.hidden = true;
@@ -92,30 +89,32 @@ window.addEventListener('offline', () => updateSyncPill());
 // ---------- login ----------
 function renderLogin(msg = '') {
   root().innerHTML = `
-  ${DEMO ? `<div class="demo-bar">🧪 ${esc(t('demoBanner'))}</div>` : ''}
-  <main class="screen center login">
-    <div class="logo">🎒</div>
-    <h1>${esc(t('appName'))}</h1>
-    <p class="muted">${esc(t('tagline'))}</p>
+  ${DEMO ? `<div class="demo-bar">${esc(t('demoBanner'))}</div>` : ''}
+  <main class="screen login">
+    <div class="row between brand"><span class="row gap">${LOGO}<b>${esc(t('appName'))}</b></span>${langSwitch()}</div>
+    <section class="hero">
+      <h1>${esc(t('heroTitle'))}</h1>
+      <p>${esc(t('heroText'))}</p>
+      <div class="hero-chips"><span>${icon('clock')} ${esc(t('shift'))}</span><span>${icon('route')} GPS</span><span>${icon('camera')} ${esc(t('photos'))}</span></div>
+    </section>
     ${msg ? `<div class="alert bad">${esc(msg)}</div>` : ''}
-    <div class="card">
-      <p>${esc(t('signInGoogle'))}</p>
+    <section class="card signin">
+      <p class="small muted">${esc(t('signInGoogle'))}</p>
       <div id="gbtn" class="gbtn"></div>
       ${DEMO ? `
         <p class="muted small">${esc(t('demoLoginAs'))}</p>
         <div class="stack">
-          <button class="btn" data-demo="amb">👤 ${esc(t('demoAmb'))}</button>
-          <button class="btn" data-demo="amb2">👤 ${esc(t('demoAmb2'))}</button>
-          <button class="btn" data-demo="newbie">✨ ${esc(t('demoNew'))}</button>
-          <button class="btn" data-demo="director">👁 ${esc(t('demoDirector'))}</button>
-          <button class="btn" data-demo="admin">🛠 ${esc(t('demoAdmin'))}</button>
+          <button class="btn soft" data-demo="amb">${esc(t('demoAmb'))}</button>
+          <button class="btn soft" data-demo="amb2">${esc(t('demoAmb2'))}</button>
+          <button class="btn soft" data-demo="newbie">${esc(t('demoNew'))}</button>
+          <button class="btn soft" data-demo="director">${esc(t('demoDirector'))}</button>
+          <button class="btn soft" data-demo="admin">${esc(t('demoAdmin'))}</button>
         </div>` : ''}
-    </div>
-    ${langSwitch()}
-    <div id="install-slot"></div>
+    </section>
+    ${installCard()}
   </main>`;
   bindLang(root(), () => renderLogin(msg));
-  renderInstall();
+  bindInstall();
   root().querySelectorAll('[data-demo]').forEach(b => b.addEventListener('click', () => {
     seedDemo();
     const u = DEMO_USERS[b.dataset.demo];
@@ -139,7 +138,7 @@ function mountGoogleButton() {
 }
 
 async function doLogin(idToken) {
-  root().querySelector('.card')?.classList.add('busy');
+  root().querySelector('.signin')?.classList.add('busy');
   try {
     const r = await call('login', { idToken });
     setToken(r.token);
@@ -163,55 +162,69 @@ setAuthLostHandler(code => {
   renderLogin(t('err_' + code));
 });
 
-// ---------- profile (ПІБ + місто + згода) ----------
-function renderProfile(err = '') {
+// ---------- анкета (прізвище, ім'я, по батькові, телефон, місто, згода) ----------
+function renderProfile(err = '', draft = null) {
   const b = state.boot, u = b.user;
   const amb = u.role === 'ambassador';
+  const v = draft || u;
+  const input = (name, extra = '') => `<div class="field"><label for="f-${name}">${esc(t(name))} *</label>
+    <input id="f-${name}" name="${name}" required value="${esc(v[name] || '')}" ${extra}></div>`;
   root().innerHTML = `
-  ${DEMO ? `<div class="demo-bar">🧪 ${esc(t('demoBanner'))}</div>` : ''}
+  ${DEMO ? `<div class="demo-bar">${esc(t('demoBanner'))}</div>` : ''}
   <main class="screen">
-    <div class="row between"><h1>${esc(t('profileTitle'))}</h1>${langSwitch()}</div>
-    <p class="muted">${esc(t(u.corporate ? 'profileIntroCorp' : 'profileIntro', { email: u.email }))}</p>
-    ${err ? `<div class="alert bad">${esc(err)}</div>` : ''}
+    <div class="row between brand">${LOGO}${langSwitch()}</div>
+    <h1>${esc(t('profileTitle'))}</h1>
+    <p class="muted">${esc(t('profileLead', { email: u.email }))}</p>
+    ${err ? `<div class="alert bad" role="alert">${esc(err)}</div>` : ''}
     <form id="pf" class="card">
-      <div class="field"><label for="fn">${esc(t('fullName'))}</label>
-        <input id="fn" name="fullName" required minlength="3" autocomplete="name" placeholder="${esc(t('fullNamePh'))}" value="${esc(u.fullName || '')}"></div>
-      <div class="field"><label for="ct">${esc(t('city'))}</label>
-        <select id="ct" name="city" ${amb ? 'required' : ''}><option value="">${esc(t('chooseCity'))}</option>
-        ${b.settings.cities.map(c => `<option ${c === u.city ? 'selected' : ''}>${esc(c)}</option>`).join('')}</select></div>
+      ${input('lastName', 'autocomplete="family-name" minlength="2" maxlength="60"')}
+      ${input('firstName', 'autocomplete="given-name" minlength="2" maxlength="60"')}
+      ${input('middleName', 'autocomplete="additional-name" minlength="2" maxlength="60"')}
+      ${input('phone', `type="tel" autocomplete="tel" inputmode="tel" placeholder="${esc(t('phonePh'))}"`)}
+      <div class="field"><label for="ct">${esc(t('city'))} *</label>
+        <select id="ct" name="city" required><option value="">${esc(t('chooseCity'))}</option>
+        ${b.settings.cities.map(c => `<option ${c === v.city ? 'selected' : ''}>${esc(c)}</option>`).join('')}</select></div>
       ${amb ? `<div class="consent">
-        <h3>📍 ${esc(t('consentTitle'))}</h3>
+        <h3>${icon('shield')} ${esc(t('consentTitle'))}</h3>
         <p class="small">${esc(t('consentText'))}</p>
         <label class="check"><input type="checkbox" name="consent" ${u.consent ? 'checked disabled' : 'required'}> ${esc(t('consentCheck'))}</label>
       </div>` : ''}
       <button class="btn primary big" type="submit">${esc(t('continue'))}</button>
+      ${b.needsProfile ? '' : `<button class="btn ghost wide" type="button" id="pf-cancel">${esc(t('cancel'))}</button>`}
     </form>
   </main>`;
-  bindLang(root(), () => renderProfile(err));
+  bindLang(root(), () => renderProfile(err, draft));
+  $('#pf-cancel')?.addEventListener('click', route);
   $('#pf').addEventListener('submit', async ev => {
     ev.preventDefault();
     const f = new FormData(ev.target);
+    const data = { lastName: f.get('lastName'), firstName: f.get('firstName'), middleName: f.get('middleName'), phone: f.get('phone'), city: f.get('city') };
     try {
-      const r = await call('saveProfile', { fullName: f.get('fullName'), city: f.get('city'), consent: amb ? (u.consent || !!f.get('consent')) : false, lang: getLang() });
+      const r = await call('saveProfile', { ...data, consent: amb ? (u.consent || !!f.get('consent')) : false, lang: getLang() });
       state.boot.user = r.user; state.boot.needsProfile = r.needsProfile;
       if (amb && !localStorage.getItem('setupSeen')) return renderSetup();
       boot();
-    } catch (e) { renderProfile(errText(e)); }
+    } catch (e) {
+      const field = 'err_' + e.message;
+      renderProfile(e.code === 'bad_request' && t(field) !== field ? t(field) : errText(e), data);
+    }
   });
 }
 
 function renderSetup() {
   root().innerHTML = `
   <main class="screen">
-    <h1>📱 ${esc(t('setupTitle'))}</h1>
-    <p>${esc(t('setupText'))}</p>
+    <h1>${esc(t('setupTitle'))}</h1>
+    <p class="muted">${esc(t('setupText'))}</p>
+    ${geoCard()}
     <ol class="steps">
       <li>${esc(t('setup1'))}</li><li>${esc(t('setup2'))}</li><li>${esc(t('setup3'))}</li><li>${esc(t('setup4'))}</li>
     </ol>
-    <div id="install-slot"></div>
+    ${installCard()}
     <button class="btn primary big" id="ok">${esc(t('understood'))}</button>
   </main>`;
-  renderInstall();
+  bindGeoCard();
+  bindInstall();
   $('#ok').addEventListener('click', () => { localStorage.setItem('setupSeen', '1'); boot(); });
 }
 

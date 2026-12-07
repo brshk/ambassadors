@@ -18,9 +18,10 @@ function put(t, obj) {
 
 function ensureUser(u, extra) {
   const ex = demoEnv().store.all('users').find(x => x.email === u.email);
-  if (ex && ex.fullName && ex.city) return;
+  if (ex && ex.phone && ex.city) return;
+  const [lastName, firstName, middleName] = (extra.fullName || u.name).split(' ');
   put('users', {
-    email: u.email, fullName: extra.fullName ?? u.name, googleName: u.name, city: extra.city || '', role: extra.role, cities: extra.cities || [],
+    email: u.email, fullName: extra.fullName ?? u.name, googleName: u.name, city: extra.city || '', lastName, firstName, middleName, phone: extra.phone, role: extra.role, cities: extra.cities || [],
     active: true, corporate: !!u.hd, consentAt: extra.role === 'ambassador' ? new Date().toISOString() : '', lang: '',
     createdAt: addDays(ymd(), -40) + 'T06:00:00.000Z', createdBy: 'demo', lastLoginAt: ''
   });
@@ -66,10 +67,10 @@ function makeDay(email, date, opts, r) {
 
 export function seedDemo() {
   if (!demoEnv().store.all('settings').some(s => s.key === 'corporateDomains')) put('settings', { key: 'corporateDomains', value: 'company.ua' });
-  ensureUser(DEMO_USERS.admin, { role: 'superadmin' });
-  ensureUser(DEMO_USERS.director, { role: 'director', cities: ['Кривий Ріг'] });
-  ensureUser(DEMO_USERS.amb, { role: 'ambassador', city: 'Кривий Ріг' });
-  ensureUser(DEMO_USERS.amb2, { role: 'ambassador', city: 'Кривий Ріг', fullName: 'Сидоренко Дмитро Васильович' });
+  ensureUser(DEMO_USERS.admin, { role: 'superadmin', fullName: 'Демо Адміністратор Тестович', city: 'Кривий Ріг', phone: '+380670000001' });
+  ensureUser(DEMO_USERS.director, { role: 'director', cities: ['Кривий Ріг'], city: 'Кривий Ріг', phone: '+380670000002' });
+  ensureUser(DEMO_USERS.amb, { role: 'ambassador', city: 'Кривий Ріг', phone: '+380670000003' });
+  ensureUser(DEMO_USERS.amb2, { role: 'ambassador', city: 'Кривий Ріг', fullName: 'Сидоренко Дмитро Васильович', phone: '+380670000004' });
   if (demoEnv().store.all('shifts').length) return;
   const today = ymd();
   const r = rnd(42);
