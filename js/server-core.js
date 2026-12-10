@@ -10,7 +10,7 @@ var AppCore = (function () {
   'use strict';
 
   var TABLES = {
-    users:     { sheet: 'Користувачі',      key: 'email', cols: ['email', 'fullName', 'googleName', 'city', 'role', 'cities', 'active', 'corporate', 'consentAt', 'lang', 'createdAt', 'createdBy', 'lastLoginAt', 'lastName', 'firstName', 'middleName', 'phone'] },
+    users:     { sheet: 'Користувачі',      key: 'email', cols: ['email', 'fullName', 'googleName', 'city', 'role', 'cities', 'active', 'corporate', 'consentAt', 'lang', 'createdAt', 'createdBy', 'lastLoginAt', 'lastName', 'firstName', 'middleName', 'phone', 'requestedRole'] },
     logins:    { sheet: 'Входи',            key: null,    cols: ['at', 'event', 'email', 'googleName', 'fullName', 'city', 'role', 'corporate', 'hd', 'device'] },
     sessions:  { sheet: 'Сесії',            key: 'token', cols: ['token', 'email', 'createdAt', 'lastSeenAt', 'device', 'revoked'] },
     shifts:    { sheet: 'Зміни',            key: 'id',    cols: ['id', 'email', 'city', 'date', 'startedAt', 'endedAt', 'pauses', 'distanceM', 'autoClosed', 'trackingGaps', 'lastPointAt', 'reminded', 'updatedAt'] },
@@ -102,10 +102,10 @@ var AppCore = (function () {
     return {
       email: u.email, fullName: u.fullName, lastName: u.lastName || '', firstName: u.firstName || '', middleName: u.middleName || '', phone: u.phone || '', googleName: u.googleName, name: displayName(u), city: u.city, role: u.role,
       cities: J(u.cities, []), active: truthy(u.active), corporate: truthy(u.corporate), consent: !!u.consentAt,
-      lang: u.lang || '', createdAt: u.createdAt, lastLoginAt: u.lastLoginAt
+      lang: u.lang || '', createdAt: u.createdAt, lastLoginAt: u.lastLoginAt, requestedRole: u.requestedRole || ''
     };
   }
-  function needsProfile(u) { return !u.lastName || !u.firstName || !u.middleName || !u.phone || !u.city || (u.role === 'ambassador' && !u.consentAt); }
+  function needsProfile(u) { return !u.lastName || !u.firstName || !u.middleName || !u.phone || !u.city || (u.role === 'ambassador' && !u.requestedRole && !u.consentAt); }
   function cleanName(v) {
     var x = clean(v, 60);
     return /^[A-Za-zА-Яа-яЁёІіЇїЄєҐґ'’ʼ\- ]{2,}$/.test(x) ? x : '';
@@ -119,14 +119,14 @@ var AppCore = (function () {
   }
   function isCorporate(ctx, email, hd) {
     var domain = email.split('@')[1] || '';
-    var list = String(settings(ctx).corporateDomains || '').toLowerCase().split(/[\s,;]+/).filter(Boolean);
-    if (list.length) return list.indexOf(domain) >= 0;
-    return !!hd; // акаунт Google Workspace
+    // порожнє налаштування не робить корпоративною будь-яку пошту Workspace: діє домен за замовчуванням (itstep.org)
+    var list = String(settings(ctx).corporateDomains || DEFAULT_SETTINGS.corporateDomains).toLowerCase().split(/[\s,;]+/).filter(Boolean);
+    return list.indexOf(domain) >= 0;
   }
   function isSuperEmail(ctx, email) { return (ctx.env.superadmins || []).map(function (e) { return String(e).toLowerCase().trim(); }).indexOf(email) >= 0; }
-  /** Коли adminOnlySuper увімкнено, повну адмінку мають лише пошти з env.superadmins, решта — амбасадори або директори. */
+  /** Коли onlyListedSuper увімкнено, головним адміністратором може бути лише пошта з env.superadmins. */
   function lockRole(ctx, u) {
-    if (ctx.env.adminOnlySuper && !isSuperEmail(ctx, u.email) && u.role !== 'director') u.role = 'ambassador';
+    if (ctx.env.onlyListedSuper && u.role === 'superadmin' && !isSuperEmail(ctx, u.email)) u.role = 'ambassador';
   }
   function allowedCities(ctx, u) {
     if (isAdmin(u)) return cityList(ctx);
@@ -264,8 +264,12 @@ var AppCore = (function () {
     if (!phone) throw AppError('bad_request', 'phone');
     var city = clean(p.city, 80);
     if (cityList(ctx).indexOf(city) < 0) throw AppError('bad_request', 'city');
-    if (u.role === 'ambassador' && !p.consent && !u.consentAt) throw AppError('bad_request', 'consent');
+    // роль обирають лише під час реєстрації (або поки заявка директора ще не розглянута)
+    var requested = u.requestedRole || '';
+    if (u.role === 'ambassador' && p.role && (needsProfile(u) || requested)) requested = p.role === 'director' ? 'director' : '';
+    if (u.role === 'ambassador' && !requested && !p.consent && !u.consentAt) throw AppError('bad_request', 'consent');
     var nu = JSON.parse(JSON.stringify(u));
+    nu.requestedRole = requested;
     nu.lastName = last; nu.firstName = first; nu.middleName = middle; nu.phone = phone;
     nu.fullName = last + ' ' + first + ' ' + middle;
     nu.city = city;
@@ -484,7 +488,7 @@ var AppCore = (function () {
   }
 
   function cityPeople(ctx, city, ix) {
-    var list = ctx.all('users').filter(function (u) { return u.role === 'ambassador' && u.city === city && (truthy(u.active) || ix.emails[u.email]); });
+    var list = ctx.all('users').filter(function (u) { return u.role === 'ambassador' && !u.requestedRole && u.city === city && (truthy(u.active) || ix.emails[u.email]); });
     Object.keys(ix.emails).forEach(function (e) {
       if (!list.some(function (u) { return u.email === e; })) { var u = ctx.get('users', e); if (u) list.push(u); }
     });
@@ -604,7 +608,7 @@ var AppCore = (function () {
       st.shiftIds.forEach(function (id) { var pt = lastBy[id]; if (pt && (!best || pt[0] > best[0])) best = pt; });
       st.last = best; delete st.shiftIds;
     });
-    return { date: date, today: ctx.today(), now: ctx.nowIso(), cities: cities, people: people };
+    return { date: date, today: ctx.today(), now: ctx.nowIso(), cities: cities, people: people, requests: isAdmin(u) ? directorRequests(ctx).length : 0 };
   }
 
   function bootstrap(ctx, p, u) {
@@ -612,7 +616,7 @@ var AppCore = (function () {
       user: publicUser(u), needsProfile: needsProfile(u), settings: publicSettings(ctx), today: ctx.today(), now: ctx.nowIso(),
       demo: !!ctx.env.demo, spreadsheetUrl: isAdmin(u) ? (ctx.env.spreadsheetUrl || '') : '', allowedCities: allowedCities(ctx, u)
     };
-    if (u.role === 'ambassador' && u.city) {
+    if (u.role === 'ambassador' && !u.requestedRole && u.city) {
       var today = out.today;
       var ix = buildIndex(ctx, null, today, today, u.email);
       ix.holidays = cityHolidays(ctx, u.city, today, today);
@@ -626,6 +630,22 @@ var AppCore = (function () {
   }
 
   // ---------- admin ----------
+  function directorRequests(ctx) {
+    return ctx.all('users').filter(function (x) { return x.requestedRole === 'director' && truthy(x.active) && !needsProfile(x); });
+  }
+
+  /** Адміністратор підтверджує або відхиляє заявку на роль директора. */
+  function decideDirector(ctx, p, u) {
+    var email = clean(p.email, 120).toLowerCase(), ex = ctx.get('users', email);
+    if (!ex || ex.requestedRole !== 'director') throw AppError('not_found');
+    var nu = JSON.parse(JSON.stringify(ex));
+    nu.requestedRole = '';
+    if (p.approve) { nu.role = 'director'; nu.cities = ex.city ? [ex.city] : []; }
+    ctx.put('users', nu);
+    journal(ctx, 'userSaved', u, { details: email + (p.approve ? ', роль директора підтверджено' : ', заявку директора відхилено') });
+    return publicUser(nu);
+  }
+
   function listUsers(ctx) {
     return ctx.all('users').map(publicUser).sort(function (a, b) {
       return ROLES.indexOf(b.role) - ROLES.indexOf(a.role) || String(a.city).localeCompare(String(b.city)) || a.name.localeCompare(b.name);
@@ -640,7 +660,9 @@ var AppCore = (function () {
     if (p.isNew && ex) throw AppError('exists');
     if (!p.isNew && !ex) throw AppError('not_found');
     if ((role === 'superadmin' || (ex && ex.role === 'superadmin')) && u.role !== 'superadmin') throw AppError('forbidden');
-    if (ctx.env.adminOnlySuper && role !== 'ambassador' && role !== 'director' && !isSuperEmail(ctx, email)) throw AppError('forbidden');
+    if (ctx.env.onlyListedSuper && role === 'superadmin' && !isSuperEmail(ctx, email)) throw AppError('forbidden');
+    // адміністраторів призначає й змінює тільки головний адміністратор
+    if ((role === 'admin' || (ex && ex.role === 'admin')) && u.role !== 'superadmin' && email !== u.email) throw AppError('forbidden');
     if (email === u.email && (role !== u.role || p.active === false)) throw AppError('self_edit');
     var cities = cityList(ctx);
     var nu = ex ? JSON.parse(JSON.stringify(ex)) : {
@@ -649,6 +671,7 @@ var AppCore = (function () {
     nu.fullName = clean(p.fullName, 120);
     nu.city = cities.indexOf(p.city) >= 0 ? p.city : '';
     nu.role = role;
+    nu.requestedRole = '';
     nu.cities = (Array.isArray(p.cities) ? p.cities : []).filter(function (c) { return cities.indexOf(c) >= 0; });
     nu.active = p.active === false ? '' : '1';
     if (isSuperEmail(ctx, email)) { nu.role = 'superadmin'; nu.active = '1'; }
@@ -741,6 +764,7 @@ var AppCore = (function () {
     getFile:      { fn: getFile },
     listHolidays: { fn: listHolidays },
     listUsers:    { admin: true, fn: listUsers },
+    decideDirector:{ admin: true, fn: decideDirector },
     saveUser:     { admin: true, fn: saveUser },
     saveHoliday:  { admin: true, fn: saveHoliday },
     deleteHoliday:{ admin: true, fn: deleteHoliday },
@@ -760,6 +784,7 @@ var AppCore = (function () {
       if (!a.pub) {
         var r = auth(ctx, req.token); user = r.user; session = r.session;
         if (!a.incomplete && needsProfile(user)) throw AppError('profile_required');
+        if (!a.incomplete && user.requestedRole) throw AppError('pending_approval');
         if (a.admin && !isAdmin(user)) throw AppError('forbidden');
         if (a.role && user.role !== a.role) throw AppError('forbidden');
       }

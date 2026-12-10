@@ -78,6 +78,7 @@ async function renderOverview() {
   const num = (n, cls = '') => n ? `<b class="${cls}">${n}</b>` : `<span class="muted">0</span>`;
 
   el.innerHTML = `
+    ${r.requests ? `<a class="alert warn req-alert" href="#/users">${esc(t('requestsAlert', { n: r.requests }))}</a>` : ''}
     <div class="kpis">${tiles.map(([k, label, v, tone]) => `<div class="kpi ${v && tone ? tone : ''}" data-kpi="${k}"><b>${esc(v)}</b><span>${esc(label)}</span></div>`).join('')}</div>
     <div class="ov-grid">
       <section>
@@ -268,9 +269,17 @@ async function renderUsers() {
   $('#add-user').addEventListener('click', () => editUser(null));
   try {
     const list = await call('listUsers');
-    $('#users').innerHTML = `<ul class="user-list">${list.map(u => `
+    const requests = list.filter(u => u.requestedRole === 'director' && u.active);
+    $('#users').innerHTML = `${requests.length ? `<section class="requests"><h2>${esc(t('requestsTitle'))}</h2><ul class="user-list">${requests.map(u => `
+      <li class="card">
+        <b>${esc(u.fullName || u.googleName || '—')}</b>
+        <div class="muted small">${esc(u.email)} · ${esc(u.corporate ? t('corporate') : t('personal'))}</div>
+        <div class="small">${esc(u.city || '—')}${u.phone ? ` · <a href="tel:${esc(u.phone)}">${esc(u.phone)}</a>` : ''}</div>
+        <div class="row gap req-actions"><button class="btn primary small" data-decide="1" data-who="${esc(u.email)}">${esc(t('approve'))}</button>
+          <button class="btn ghost small" data-decide="" data-who="${esc(u.email)}">${esc(t('reject'))}</button></div>
+      </li>`).join('')}</ul></section>` : ''}<ul class="user-list">${list.map(u => `
       <li class="card user ${u.active ? '' : 'off'}" data-email="${esc(u.email)}">
-        <div class="row between"><b>${esc(u.fullName || u.googleName || '—')}</b><span class="chip role-${u.role}">${esc(t('role_' + u.role))}</span></div>
+        <div class="row between"><b>${esc(u.fullName || u.googleName || '—')}</b><span class="chip role-${u.role}">${esc(u.requestedRole ? t('awaiting') : t('role_' + u.role))}</span></div>
         <div class="muted small">${esc(u.email)} · ${esc(u.corporate ? t('corporate') : t('personal'))}</div>
         ${u.phone ? `<div class="small"><a href="tel:${esc(u.phone)}">${esc(u.phone)}</a></div>` : ''}
         ${u.googleName ? `<div class="muted small">Google: ${esc(u.googleName)}</div>` : ''}
@@ -278,6 +287,11 @@ async function renderUsers() {
           ${u.active ? '' : ` · <b class="bad-text">${esc(t('inactive'))}</b>`}</div>
         <div class="muted small">${esc(t('lastLogin'))}: ${u.lastLoginAt ? new Date(u.lastLoginAt).toLocaleString() : esc(t('never'))}</div>
       </li>`).join('')}</ul>`;
+    $$('[data-decide]').forEach(b => b.addEventListener('click', async () => {
+      const who = list.find(x => x.email === b.dataset.who), approve = !!b.dataset.decide;
+      if (!await confirmDialog(t(approve ? 'approveAsk' : 'rejectAsk'), `${who.fullName} · ${who.city}`, t(approve ? 'approve' : 'reject'), t('cancel'), approve ? 'primary' : 'danger')) return;
+      try { await call('decideDirector', { email: who.email, approve }); toast(t('userSaved')); renderUsers(); } catch (e) { toast(errText(e), 'bad'); }
+    }));
     $$('.user[data-email]').forEach(li => li.addEventListener('click', e => e.target.closest('a') || editUser(list.find(x => x.email === li.dataset.email))));
   } catch (e) { $('#users').innerHTML = `<div class="alert bad">${esc(errText(e))}</div>`; }
 }
@@ -286,8 +300,9 @@ function editUser(u) {
   const isNew = !u;
   u = u || { email: '', fullName: '', city: '', role: 'ambassador', cities: [], active: true };
   const cities = boot.settings.cities;
-  // на живому сервері повна адмінка лише в головного адміністратора, тому роль «адміністратор» не пропонуємо (демо показує всі)
-  const roles = boot.demo ? ['ambassador', 'director', 'admin', 'superadmin'] : u.role === 'superadmin' ? ['superadmin'] : ['ambassador', 'director'];
+  // адміністраторів призначає тільки головний адміністратор
+  const roles = u.role === 'superadmin' ? ['superadmin'] : boot.user.role === 'superadmin' ? ['ambassador', 'director', 'admin']
+    : u.role === 'admin' ? ['admin'] : ['ambassador', 'director'];
   const m = modal({
     title: isNew ? t('addUser') : t('editUser'),
     body: `<form id="uf">

@@ -166,7 +166,10 @@ setAuthLostHandler(code => {
 function renderProfile(err = '', draft = null) {
   const b = state.boot, u = b.user;
   const amb = u.role === 'ambassador';
+  // роль обирають під час реєстрації або поки заявка директора чекає на розгляд
+  const pickRole = amb && (b.needsProfile || !!u.requestedRole);
   const v = draft || u;
+  const wanted = v.role === 'director' || (!draft && u.requestedRole === 'director') ? 'director' : 'ambassador';
   const input = (name, extra = '') => `<div class="field"><label for="f-${name}">${esc(t(name))} *</label>
     <input id="f-${name}" name="${name}" required value="${esc(v[name] || '')}" ${extra}></div>`;
   root().innerHTML = `
@@ -184,6 +187,11 @@ function renderProfile(err = '', draft = null) {
       <div class="field"><label for="ct">${esc(t('city'))} *</label>
         <select id="ct" name="city" required><option value="">${esc(t('chooseCity'))}</option>
         ${b.settings.cities.map(c => `<option ${c === v.city ? 'selected' : ''}>${esc(c)}</option>`).join('')}</select></div>
+      ${pickRole ? `<fieldset class="field role-pick"><legend>${esc(t('role'))} *</legend>
+        <label class="check"><input type="radio" name="role" value="ambassador" ${wanted === 'ambassador' ? 'checked' : ''}> ${esc(t('role_ambassador'))}</label>
+        <label class="check"><input type="radio" name="role" value="director" ${wanted === 'director' ? 'checked' : ''}> ${esc(t('role_director'))}</label>
+        <p class="small muted" id="role-note">${esc(t('directorNote'))}</p>
+      </fieldset>` : ''}
       ${amb ? `<div class="consent">
         <h3>${icon('shield')} ${esc(t('consentTitle'))}</h3>
         <p class="small">${esc(t('consentText'))}</p>
@@ -194,21 +202,53 @@ function renderProfile(err = '', draft = null) {
     </form>
   </main>`;
   bindLang(root(), () => renderProfile(err, draft));
+  const form = $('#pf');
+  const isDirector = () => pickRole && new FormData(form).get('role') === 'director';
+  const syncRole = () => {   // директору згода на геолокацію не потрібна
+    const dir = isDirector(), box = form.querySelector('.consent');
+    if (box) { box.hidden = dir; box.querySelector('input').required = !dir && !u.consent; }
+    const note = $('#role-note'); if (note) note.hidden = !dir;
+  };
+  form.querySelectorAll('[name="role"]').forEach(x => x.addEventListener('change', syncRole));
+  syncRole();
   $('#pf-cancel')?.addEventListener('click', route);
   $('#pf').addEventListener('submit', async ev => {
     ev.preventDefault();
     const f = new FormData(ev.target);
     const data = { lastName: f.get('lastName'), firstName: f.get('firstName'), middleName: f.get('middleName'), phone: f.get('phone'), city: f.get('city') };
+    if (pickRole) data.role = f.get('role');
     try {
-      const r = await call('saveProfile', { ...data, consent: amb ? (u.consent || !!f.get('consent')) : false, lang: getLang() });
+      const r = await call('saveProfile', { ...data, consent: amb && !isDirector() ? (u.consent || !!f.get('consent')) : false, lang: getLang() });
       state.boot.user = r.user; state.boot.needsProfile = r.needsProfile;
-      if (amb && !localStorage.getItem('setupSeen')) return renderSetup();
+      if (amb && !r.user.requestedRole && !localStorage.getItem('setupSeen')) return renderSetup();
       boot();
     } catch (e) {
       const field = 'err_' + e.message;
       renderProfile(e.code === 'bad_request' && t(field) !== field ? t(field) : errText(e), data);
     }
   });
+}
+
+// ---------- заявка директора чекає на адміністратора ----------
+function renderPending() {
+  const u = state.boot.user;
+  root().innerHTML = `
+  ${DEMO ? `<div class="demo-bar">${esc(t('demoBanner'))}</div>` : ''}
+  <main class="screen">
+    <div class="row between brand">${LOGO}${langSwitch()}</div>
+    <h1>${esc(t('pendingTitle'))}</h1>
+    <p class="muted">${esc(t('pendingText', { city: u.city }))}</p>
+    <p class="muted small">${esc(u.email)}</p>
+    <div class="stack">
+      <button class="btn primary big" id="pend-check">${esc(t('pendingCheck'))}</button>
+      <button class="btn soft" id="pend-change">${esc(t('pendingChange'))}</button>
+      <button class="btn ghost" id="pend-out">${esc(t('logout'))}</button>
+    </div>
+  </main>`;
+  bindLang(root(), renderPending);
+  $('#pend-check').addEventListener('click', boot);
+  $('#pend-change').addEventListener('click', () => renderProfile());
+  $('#pend-out').addEventListener('click', logout);
 }
 
 function renderSetup() {
@@ -251,6 +291,7 @@ export async function boot() {
 export function route() {
   const b = state.boot; if (!b) return;
   if (b.needsProfile) return renderProfile();
+  if (b.user.requestedRole) return renderPending();
   if (b.user.role === 'ambassador') Amb.render(root(), b);
   else Admin.render(root(), b);
 }
