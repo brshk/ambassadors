@@ -286,8 +286,8 @@ function editUser(u) {
   const isNew = !u;
   u = u || { email: '', fullName: '', city: '', role: 'ambassador', cities: [], active: true };
   const cities = boot.settings.cities;
-  // на живому сервері адмінка лише в головного адміністратора, тому інші ролі не пропонуємо (демо показує всі)
-  const roles = boot.demo ? ['ambassador', 'director', 'admin', 'superadmin'] : u.role === 'superadmin' ? ['superadmin'] : ['ambassador'];
+  // на живому сервері повна адмінка лише в головного адміністратора, тому роль «адміністратор» не пропонуємо (демо показує всі)
+  const roles = boot.demo ? ['ambassador', 'director', 'admin', 'superadmin'] : u.role === 'superadmin' ? ['superadmin'] : ['ambassador', 'director'];
   const m = modal({
     title: isNew ? t('addUser') : t('editUser'),
     body: `<form id="uf">
