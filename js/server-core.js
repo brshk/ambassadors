@@ -124,6 +124,10 @@ var AppCore = (function () {
     return !!hd; // акаунт Google Workspace
   }
   function isSuperEmail(ctx, email) { return (ctx.env.superadmins || []).map(function (e) { return String(e).toLowerCase().trim(); }).indexOf(email) >= 0; }
+  /** Коли adminOnlySuper увімкнено, адмінку мають лише пошти з env.superadmins, решта — амбасадори. */
+  function lockRole(ctx, u) {
+    if (ctx.env.adminOnlySuper && !isSuperEmail(ctx, u.email)) u.role = 'ambassador';
+  }
   function allowedCities(ctx, u) {
     if (isAdmin(u)) return cityList(ctx);
     if (u.role === 'director') return J(u.cities, []);
@@ -144,6 +148,7 @@ var AppCore = (function () {
     var u = ctx.get('users', s.email);
     if (!u) throw AppError('auth');
     if (!truthy(u.active)) throw AppError('inactive');
+    u = JSON.parse(JSON.stringify(u)); lockRole(ctx, u);
     if (now - ms(s.lastSeenAt) > 10 * 60000) { s.lastSeenAt = ctx.nowIso(); ctx.put('sessions', s); }
     return { user: u, session: s };
   }
@@ -230,6 +235,7 @@ var AppCore = (function () {
       u = JSON.parse(JSON.stringify(u));
     }
     if (isSuperEmail(ctx, email)) { u.role = 'superadmin'; u.active = '1'; }
+    lockRole(ctx, u);
     u.googleName = clean(info.name, 120) || u.googleName;
     u.corporate = corporate ? '1' : '';
     if (!truthy(u.active)) {
@@ -634,6 +640,7 @@ var AppCore = (function () {
     if (p.isNew && ex) throw AppError('exists');
     if (!p.isNew && !ex) throw AppError('not_found');
     if ((role === 'superadmin' || (ex && ex.role === 'superadmin')) && u.role !== 'superadmin') throw AppError('forbidden');
+    if (ctx.env.adminOnlySuper && role !== 'ambassador' && !isSuperEmail(ctx, email)) throw AppError('forbidden');
     if (email === u.email && (role !== u.role || p.active === false)) throw AppError('self_edit');
     var cities = cityList(ctx);
     var nu = ex ? JSON.parse(JSON.stringify(ex)) : {
