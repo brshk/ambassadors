@@ -125,6 +125,10 @@ const DICT = {
     myDays: 'Мої дні',
 
     feed: 'Стрічка',
+    overview: 'Огляд', date: 'Дата', today: 'Сьогодні', refresh: 'Оновити', prevDay: 'Попередній день', nextDay: 'Наступний день',
+    kpiActive: 'На зміні', kpiWorked: 'Відпрацювали', kpiPending: 'Ще не почали', kpiMissed: 'Не вийшли',
+    citiesTitle: 'Міста', colPeople: 'Людей', colOff: 'Вихідні', whereTitle: 'Де люди', mapLegend: 'Остання відома точка за день. Зелена: людина на зміні, синя: зміну завершено.',
+    peopleTitle: 'Амбасадори за день', colLastGeo: 'Остання точка', noPeople: 'Амбасадорів ще немає', noPoints: 'За цей день координат немає', updatedAt: 'Оновлено о {time}',
     users: 'Користувачі',
     holidays: 'Неробочі дні',
     settings: 'Налаштування',
@@ -378,6 +382,10 @@ const DICT = {
     myDays: 'Мои дни',
 
     feed: 'Лента',
+    overview: 'Обзор', date: 'Дата', today: 'Сегодня', refresh: 'Обновить', prevDay: 'Предыдущий день', nextDay: 'Следующий день',
+    kpiActive: 'На смене', kpiWorked: 'Отработали', kpiPending: 'Ещё не начали', kpiMissed: 'Не вышли',
+    citiesTitle: 'Города', colPeople: 'Людей', colOff: 'Выходные', whereTitle: 'Где люди', mapLegend: 'Последняя известная точка за день. Зелёная: человек на смене, синяя: смена завершена.',
+    peopleTitle: 'Амбассадоры за день', colLastGeo: 'Последняя точка', noPeople: 'Амбассадоров пока нет', noPoints: 'За этот день координат нет', updatedAt: 'Обновлено в {time}',
     users: 'Пользователи',
     holidays: 'Нерабочие дни',
     settings: 'Настройки',

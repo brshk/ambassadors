@@ -20,17 +20,119 @@ function setCity(c) { localStorage.setItem('adminCity', c); }
 
 function shell(content, active) {
   const city = getCity();
-  const tabs = isAdmin() ? [['feed', 'calendar'], ['users', 'users'], ['holidays', 'sun'], ['settings', 'settings'], ['logins', 'key']] : [];
+  const tabs = [['overview', 'home'], ['feed', 'calendar']].concat(isAdmin() ? [['users', 'users'], ['holidays', 'sun'], ['settings', 'settings'], ['logins', 'key']] : []);
   return `${header()}
-  <div class="admin-bar">
-    <select id="city-sel" aria-label="${esc(t('city'))}">${(boot.allowedCities || []).map(c => `<option ${c === city ? 'selected' : ''}>${esc(c)}</option>`).join('')}</select>
-  </div>
-  ${tabs.length ? `<nav class="tabs">${tabs.map(([k, ic]) => `<a href="#/${k}" class="${active === k ? 'on' : ''}">${icon(ic)} <span>${esc(t(k))}</span></a>`).join('')}</nav>` : ''}
-  <main class="screen ${active === 'users' || active === 'logins' ? 'wide' : ''}">${content}</main>`;
+  <div class="admin-layout">
+    <aside class="admin-side">
+      <nav class="tabs">${tabs.map(([k, ic]) => `<a href="#/${k}" class="${active === k ? 'on' : ''}">${icon(ic)} <span>${esc(t(k))}</span></a>`).join('')}</nav>
+      ${active === 'feed' ? `<div class="admin-bar"><label for="city-sel">${esc(t('city'))}</label>
+        <select id="city-sel">${(boot.allowedCities || []).map(c => `<option ${c === city ? 'selected' : ''}>${esc(c)}</option>`).join('')}</select></div>` : ''}
+    </aside>
+    <main class="screen admin-main page-${active}">${content}</main>
+  </div>`;
 }
 function bindShell() {
   bindHeader(rerender);
   $('#city-sel')?.addEventListener('change', e => { setCity(e.target.value); if (location.hash.startsWith('#/day/')) location.hash = '#/feed'; else draw(); });
+}
+
+// ---------- огляд усіх міст ----------
+let ovDate = '';   // порожньо = сьогодні
+const STATUS_ORDER = { active: 0, worked: 1, pending: 2, missed: 3, dayoff: 4, holiday: 5, weekend: 6, none: 7, future: 8 };
+const STATUS_COLOR = { active: '#16a34a', worked: '#2563eb' };
+
+async function renderOverview() {
+  const date = ovDate || ymd();
+  rootEl.innerHTML = shell(`
+    <div class="ov-head">
+      <h1>${esc(t('overview'))}</h1>
+      <div class="ov-date">
+        <button class="btn small" id="ov-prev" aria-label="${esc(t('prevDay'))}">‹</button>
+        <input type="date" id="ov-day" value="${date}" max="${ymd()}" aria-label="${esc(t('date'))}">
+        <button class="btn small" id="ov-next" aria-label="${esc(t('nextDay'))}" ${date >= ymd() ? 'disabled' : ''}>›</button>
+        <button class="btn small soft" id="ov-today">${esc(t('today'))}</button>
+        <button class="btn small primary" id="ov-refresh">${esc(t('refresh'))}</button>
+      </div>
+    </div>
+    <div id="ov"><div class="spinner"></div></div>`, 'overview');
+  bindShell();
+  const go = d => { ovDate = d && d < ymd() ? d : ''; renderOverview(); };
+  $('#ov-prev').addEventListener('click', () => go(addDays(date, -1)));
+  $('#ov-next').addEventListener('click', () => go(addDays(date, 1)));
+  $('#ov-today').addEventListener('click', () => go(''));
+  $('#ov-day').addEventListener('change', e => go(e.target.value));
+  $('#ov-refresh').addEventListener('click', renderOverview);
+
+  let r;
+  try { r = await call('overview', { date }); } catch (e) { const x = $('#ov'); if (x) x.innerHTML = `<div class="alert bad">${esc(errText(e))}</div>`; return; }
+  const el = $('#ov'); if (!el || (ovDate || ymd()) !== date) return;
+
+  const sum = k => r.cities.reduce((n, c) => n + c[k], 0);
+  const tiles = [
+    ['active', t('kpiActive'), sum('active'), 'ok'], ['worked', t('kpiWorked'), sum('worked'), ''],
+    ['pending', t('kpiPending'), sum('pending'), 'warn'], ['missed', t('kpiMissed'), sum('missed'), 'bad'],
+    ['hours', t('workTime'), fmtDur(sum('workedMs')), ''], ['stops', t('stops'), sum('stops'), ''], ['dist', t('distance'), fmtDist(sum('distanceM')), '']
+  ];
+  const cities = r.cities.slice().sort((a, b) => b.active - a.active || b.worked - a.worked || b.total - a.total || a.city.localeCompare(b.city));
+  const people = r.people.slice().sort((a, b) => (STATUS_ORDER[a.status] ?? 9) - (STATUS_ORDER[b.status] ?? 9) || a.city.localeCompare(b.city) || a.name.localeCompare(b.name));
+  const num = (n, cls = '') => n ? `<b class="${cls}">${n}</b>` : `<span class="muted">0</span>`;
+
+  el.innerHTML = `
+    <div class="kpis">${tiles.map(([k, label, v, tone]) => `<div class="kpi ${v && tone ? tone : ''}" data-kpi="${k}"><b>${esc(v)}</b><span>${esc(label)}</span></div>`).join('')}</div>
+    <div class="ov-grid">
+      <section>
+        <h2>${esc(t('citiesTitle'))}</h2>
+        <div class="table-wrap"><table class="tbl ov-tbl">
+          <thead><tr><th>${esc(t('city'))}</th><th>${esc(t('colPeople'))}</th><th>${esc(t('kpiActive'))}</th><th>${esc(t('kpiWorked'))}</th><th>${esc(t('kpiPending'))}</th><th>${esc(t('kpiMissed'))}</th><th>${esc(t('colOff'))}</th><th>${esc(t('workTime'))}</th><th>${esc(t('stops'))}</th><th>${esc(t('distance'))}</th></tr></thead>
+          <tbody>${cities.map(c => `<tr class="${c.total ? '' : 'empty'}">
+            <th scope="row"><button class="link-btn" data-city="${esc(c.city)}">${esc(c.city)}</button>${c.holiday ? `<div class="muted small">${esc(c.holiday)}</div>` : ''}</th>
+            <td>${num(c.total)}</td><td>${num(c.active, 'ok-text')}</td><td>${num(c.worked)}</td><td>${num(c.pending, 'warn-text')}</td><td>${num(c.missed, 'bad-text')}</td><td>${num(c.off)}</td>
+            <td>${c.workedMs ? esc(fmtDur(c.workedMs)) : '<span class="muted">—</span>'}</td><td>${num(c.stops)}</td><td>${c.distanceM ? esc(fmtDist(c.distanceM)) : '<span class="muted">—</span>'}</td>
+          </tr>`).join('')}</tbody>
+        </table></div>
+      </section>
+      <section>
+        <h2>${esc(t('whereTitle'))}</h2>
+        <div id="ov-map" class="map"></div>
+        <p class="muted small">${esc(t('mapLegend'))}</p>
+      </section>
+    </div>
+    <h2>${esc(t('peopleTitle'))}</h2>
+    ${people.length ? `<div class="table-wrap"><table class="tbl ov-tbl">
+      <thead><tr><th>${esc(t('fullName'))}</th><th>${esc(t('city'))}</th><th></th><th>${esc(t('shift'))}</th><th>${esc(t('workTime'))}</th><th>${esc(t('stops'))}</th><th>${esc(t('distance'))}</th><th>${esc(t('colLastGeo'))}</th></tr></thead>
+      <tbody>${people.map(p => `<tr>
+        <th scope="row"><button class="link-btn" data-person="${esc(p.city)}">${esc(p.name)}</button></th>
+        <td>${esc(p.city)}</td>
+        <td>${statusChip(p.status)} ${flagChips(p.flags)}</td>
+        <td>${p.startedAt ? `${hm(p.startedAt)} – ${p.endedAt ? hm(p.endedAt) : '…'}` : '<span class="muted">—</span>'}</td>
+        <td>${p.workedMs ? esc(fmtDur(p.workedMs)) : '<span class="muted">—</span>'}</td>
+        <td>${num(p.stops)}</td>
+        <td>${p.distanceM ? esc(fmtDist(p.distanceM)) : '<span class="muted">—</span>'}</td>
+        <td>${p.last ? `<a target="_blank" rel="noopener" href="https://maps.google.com/?q=${+p.last[1]},${+p.last[2]}">${icon('pin')} ${hm(p.last[0])}</a>` : '<span class="muted">—</span>'}</td>
+      </tr>`).join('')}</tbody></table></div>` : `<div class="alert muted">${esc(t('noPeople'))}</div>`}
+    <p class="muted small">${esc(t('updatedAt', { time: hm(r.now) }))}</p>`;
+
+  $$('[data-city]').forEach(b => b.addEventListener('click', () => { setCity(b.dataset.city); location.hash = '#/feed'; }));
+  $$('[data-person]').forEach(b => b.addEventListener('click', () => { setCity(b.dataset.person); location.hash = '#/day/' + r.date; }));
+  drawOverviewMap(r);
+}
+
+async function drawOverviewMap(r) {
+  let L;
+  try { L = await loadLeaflet(); } catch (e) { const x = $('#ov-map'); if (x) x.innerHTML = `<p class="muted center-text">${esc(t('mapUnavailable'))}</p>`; return; }
+  const el = $('#ov-map'); if (!el || el.dataset.ready) return;
+  el.dataset.ready = '1';
+  const map = L.map(el);
+  L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, attribution: '© OpenStreetMap' }).addTo(map);
+  const bounds = [];
+  r.people.filter(p => p.last).forEach(p => {
+    const at = [p.last[1], p.last[2]];
+    L.circleMarker(at, { radius: 8, color: '#fff', weight: 3, fillOpacity: 1, fillColor: STATUS_COLOR[p.status] || '#6b7280' }).addTo(map)
+      .bindTooltip(`${esc(p.name)} · ${esc(p.city)} · ${hm(p.last[0])}`);
+    bounds.push(at);
+  });
+  if (bounds.length) map.fitBounds(bounds, { padding: [40, 40], maxZoom: 14 });
+  else { map.setView([48.5, 31.5], 5); el.insertAdjacentHTML('beforeend', `<div class="map-empty">${esc(t('noPoints'))}</div>`); }
 }
 
 // ---------- стрічка днів ----------
@@ -65,14 +167,17 @@ async function renderDay(date) {
   const city = getCity();
   rootEl.innerHTML = shell(`
     <div class="row between"><a class="btn ghost small" href="#/feed">${icon('back')} ${esc(t('back'))}</a><h1 class="day-h">${esc(fmtDate(date, { weekday: 'long', day: 'numeric', month: 'long' }))}</h1><span></span></div>
-    <div id="map" class="map"></div>
-    <div id="day"><div class="spinner"></div></div>`, 'feed');
+    <div class="day-split">
+      <div id="map" class="map"></div>
+      <div id="day"><div class="spinner"></div></div>
+    </div>`, 'feed');
   bindShell();
   let r;
   try { r = await call('day', { city, date }); } catch (e) { $('#day').innerHTML = `<div class="alert bad">${esc(errText(e))}</div>`; return; }
   const el = $('#day'); if (!el) return;
-  if (r.holiday) el.insertAdjacentHTML('beforebegin', `<div class="alert muted">${esc(r.holiday)}</div>`);
-  el.innerHTML = r.people.length ? r.people.map((p, i) => personBlock(p, i, r)).join('') : `<div class="alert muted">${esc(t('noAmbassadors'))}</div>`;
+  if (r.holiday) el.insertAdjacentHTML('afterbegin', `<div class="alert muted">${esc(r.holiday)}</div>`);
+  const holidayHtml = el.querySelector('.alert')?.outerHTML || '';
+  el.innerHTML = holidayHtml + (r.people.length ? r.people.map((p, i) => personBlock(p, i, r)).join('') : `<div class="alert muted">${esc(t('noAmbassadors'))}</div>`);
   bindDay(r);
   drawMap(r);
 }
@@ -297,8 +402,10 @@ async function renderLogins() {
 }
 
 // ---------- маршрутизація ----------
+let lastHash = '';
 function draw() {
-  const h = location.hash || '#/feed';
+  const h = location.hash || '#/overview';
+  if (h !== lastHash) { lastHash = h; window.scrollTo(0, 0); }
   const m = h.match(/^#\/day\/(\d{4}-\d{2}-\d{2})$/);
   if (m) return renderDay(m[1]);
   if (isAdmin()) {
@@ -307,7 +414,8 @@ function draw() {
     if (h === '#/settings') return renderSettings();
     if (h === '#/logins') return renderLogins();
   }
-  return renderFeed();
+  if (h === '#/feed') return renderFeed();
+  return renderOverview();
 }
 
 export function render(el, b) { rootEl = el; boot = b; draw(); }

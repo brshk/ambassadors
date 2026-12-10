@@ -114,6 +114,7 @@ var AppCore = (function () {
     var d = String(v || '').replace(/[^\d+]/g, '');
     if (/^0\d{9}$/.test(d)) return '+38' + d;
     if (/^380\d{9}$/.test(d)) return '+' + d;
+    if (/^\+380/.test(d)) return /^\+380\d{9}$/.test(d) ? d : '';   // український номер: рівно 9 цифр після +380
     return /^\+\d{10,15}$/.test(d) ? d : '';
   }
   function isCorporate(ctx, email, hd) {
@@ -560,6 +561,46 @@ var AppCore = (function () {
     };
   }
 
+  /** Огляд усіх доступних міст за один день: лічильники по містах і рядок на кожну людину. */
+  function overview(ctx, p, u) {
+    if (u.role === 'ambassador') throw AppError('forbidden');
+    var date = isYmd(p.date) ? p.date : ctx.today();
+    var cities = [], people = [], shiftIds = [];
+    allowedCities(ctx, u).forEach(function (city) {
+      var ix = buildIndex(ctx, city, date, date, null), list = cityPeople(ctx, city, ix), hol = holidayIn(ix.holidays, date);
+      var c = { city: city, holiday: hol ? hol.title : '', total: list.length, active: 0, worked: 0, pending: 0, missed: 0, off: 0, workedMs: 0, stops: 0, distanceM: 0 };
+      list.forEach(function (pu) {
+        var st = statusOf(ctx, ix, pu, date), k = pu.email + '|' + date;
+        var shs = (ix.shifts[k] || []).slice().sort(function (a, b) { return ms(a.startedAt) - ms(b.startedAt); });
+        if (st.status === 'active') c.active++;
+        else if (st.status === 'worked') c.worked++;
+        else if (st.status === 'pending') c.pending++;
+        else if (st.status === 'missed') c.missed++;
+        else if (st.status === 'dayoff' || st.status === 'holiday' || st.status === 'weekend') c.off++;
+        c.workedMs += st.workedMs; c.stops += st.stops; c.distanceM += st.distanceM;
+        var open = shs.some(function (x) { return !x.endedAt; });
+        st.city = city;
+        st.startedAt = shs.length ? shs[0].startedAt : '';
+        st.endedAt = shs.length && !open ? shs[shs.length - 1].endedAt : '';
+        st.shiftIds = shs.map(function (x) { return x.id; });
+        shiftIds = shiftIds.concat(st.shiftIds);
+        people.push(st);
+      });
+      cities.push(c);
+    });
+    // остання відома точка кожної людини за день
+    var rows = shiftIds.length ? ctx.where('track', 'shiftId', shiftIds) : [], lastBy = {};
+    rows.forEach(function (r) {
+      J(r.points, []).forEach(function (pt) { if (!lastBy[r.shiftId] || pt[0] > lastBy[r.shiftId][0]) lastBy[r.shiftId] = pt; });
+    });
+    people.forEach(function (st) {
+      var best = null;
+      st.shiftIds.forEach(function (id) { var pt = lastBy[id]; if (pt && (!best || pt[0] > best[0])) best = pt; });
+      st.last = best; delete st.shiftIds;
+    });
+    return { date: date, today: ctx.today(), now: ctx.nowIso(), cities: cities, people: people };
+  }
+
   function bootstrap(ctx, p, u) {
     var out = {
       user: publicUser(u), needsProfile: needsProfile(u), settings: publicSettings(ctx), today: ctx.today(), now: ctx.nowIso(),
@@ -689,6 +730,7 @@ var AppCore = (function () {
     setDayOff:    { role: 'ambassador', fn: setDayOff },
     feed:         { fn: feed },
     day:          { fn: day },
+    overview:     { fn: overview },
     getFile:      { fn: getFile },
     listHolidays: { fn: listHolidays },
     listUsers:    { admin: true, fn: listUsers },
@@ -700,7 +742,7 @@ var AppCore = (function () {
     saveSettings: { admin: true, fn: saveSettings },
     listLogins:   { admin: true, fn: listLogins }
   };
-  var READ_ONLY = ['bootstrap', 'feed', 'day', 'getFile', 'listHolidays', 'listUsers', 'getSettings', 'listLogins'];
+  var READ_ONLY = ['bootstrap', 'feed', 'day', 'overview', 'getFile', 'listHolidays', 'listUsers', 'getSettings', 'listLogins'];
 
   function handleRequest(req, env) {
     try {
