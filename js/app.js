@@ -101,6 +101,11 @@ function renderLogin(msg = '') {
     <section class="card signin">
       <p class="small muted">${esc(t('signInGoogle'))}</p>
       <div id="gbtn" class="gbtn"></div>
+      <div class="or-line"><span>${esc(t('orEmail'))}</span></div>
+      <form id="mail-form">
+        <div class="field"><label for="mail-in">${esc(t('emailAny'))}</label><input id="mail-in" name="email" type="email" required autocomplete="email" inputmode="email"></div>
+        <button class="btn primary wide" type="submit">${esc(t('getCode'))}</button>
+      </form>
       ${DEMO ? `
         <p class="muted small">${esc(t('demoLoginAs'))}</p>
         <div class="stack">
@@ -120,7 +125,52 @@ function renderLogin(msg = '') {
     const u = DEMO_USERS[b.dataset.demo];
     doLogin('demo:' + JSON.stringify(u));
   }));
+  bindMailLogin();
   if (!DEMO) mountGoogleButton();
+}
+
+// ---------- вхід кодом на пошту ----------
+const busy = (form, on) => form.querySelectorAll('button').forEach(b => { b.disabled = on; });
+
+function bindMailLogin() {
+  const form = $('#mail-form');
+  form.addEventListener('submit', async ev => {
+    ev.preventDefault();
+    const email = String(new FormData(form).get('email')).trim().toLowerCase();
+    busy(form, true);
+    try { const r = await call('requestCode', { email }); renderCode(email, r.demoCode); }
+    catch (e) { busy(form, false); toast(e.code === 'bad_request' ? t('err_email') : errText(e), 'bad'); }
+  });
+}
+
+function renderCode(email, demoCode) {
+  const box = $('.signin');
+  box.innerHTML = `
+    <p class="small">${esc(t('codeSent', { email }))}</p>
+    ${demoCode ? `<p class="alert muted" id="demo-code">${esc(t('demoCode', { code: demoCode }))}</p>` : ''}
+    <form id="code-form">
+      <div class="field"><label for="code-in">${esc(t('codeLabel'))}</label><input id="code-in" name="code" class="code-in" required inputmode="numeric" autocomplete="one-time-code" maxlength="6" pattern="\\d{6}"></div>
+      <button class="btn primary wide" type="submit">${esc(t('signIn'))}</button>
+      <button class="btn ghost wide" type="button" id="code-back">${esc(t('otherEmail'))}</button>
+    </form>`;
+  $('#code-back').addEventListener('click', () => renderLogin());
+  const form = $('#code-form');
+  $('#code-in').focus();
+  form.addEventListener('submit', async ev => {
+    ev.preventDefault();
+    busy(form, true);
+    try { await enter(await call('loginCode', { email, code: new FormData(form).get('code') })); }
+    catch (e) {
+      if (e.code === 'inactive') return renderLogin(errText(e));
+      busy(form, false); toast(errText(e), 'bad');
+    }
+  });
+}
+
+async function enter(r) {
+  setToken(r.token);
+  if (r.user.lang) setLang(r.user.lang);
+  await boot();
 }
 
 function mountGoogleButton() {
@@ -140,10 +190,7 @@ function mountGoogleButton() {
 async function doLogin(idToken) {
   root().querySelector('.signin')?.classList.add('busy');
   try {
-    const r = await call('login', { idToken });
-    setToken(r.token);
-    if (r.user.lang) setLang(r.user.lang);
-    await boot();
+    await enter(await call('login', { idToken }));
   } catch (e) {
     renderLogin(errText(e));
   }
@@ -162,6 +209,35 @@ setAuthLostHandler(code => {
   renderLogin(t('err_' + code));
 });
 
+// ---------- зміна власної пошти ----------
+function changeEmail() {
+  let target = '';
+  const m = modal({
+    title: t('changeEmail'),
+    body: `<form id="ce">
+      <p class="small muted">${esc(t('changeEmailText', { email: state.boot.user.email }))}</p>
+      <div class="field"><label for="ce-mail">${esc(t('newEmail'))}</label><input id="ce-mail" type="email" required autocomplete="email"></div>
+      <div class="field" id="ce-step" hidden><label for="ce-code">${esc(t('codeLabel'))}</label><input id="ce-code" class="code-in" inputmode="numeric" autocomplete="one-time-code" maxlength="6"><p class="small muted" id="ce-note"></p></div>
+    </form>`,
+    actions: [{ label: t('cancel') }, { label: t('continue'), kind: 'primary', onClick: () => { submit(); return false; } }]
+  });
+  const mail = $('#ce-mail', m.el);
+  $('#ce', m.el).addEventListener('submit', ev => { ev.preventDefault(); submit(); });
+  async function submit() {
+    try {
+      if (!target) {
+        const email = mail.value.trim().toLowerCase();
+        const r = await call('requestCode', { email });
+        target = email; mail.readOnly = true; $('#ce-step', m.el).hidden = false;
+        $('#ce-note', m.el).textContent = r.demoCode ? t('demoCode', { code: r.demoCode }) : t('codeSent', { email });
+        return $('#ce-code', m.el).focus();
+      }
+      await call('changeEmail', { email: target, code: $('#ce-code', m.el).value });
+      m.close(); toast(t('emailChanged')); state.boot = null; boot();
+    } catch (e) { toast(e.code === 'bad_request' ? t('err_email') : errText(e), 'bad'); }
+  }
+}
+
 // ---------- анкета (прізвище, ім'я, по батькові, телефон, місто, згода) ----------
 function renderProfile(err = '', draft = null) {
   const b = state.boot, u = b.user;
@@ -170,8 +246,8 @@ function renderProfile(err = '', draft = null) {
   const pickRole = amb && (b.needsProfile || !!u.requestedRole);
   const v = draft || u;
   const wanted = v.role === 'director' || (!draft && u.requestedRole === 'director') ? 'director' : 'ambassador';
-  const input = (name, extra = '') => `<div class="field"><label for="f-${name}">${esc(t(name))} *</label>
-    <input id="f-${name}" name="${name}" required value="${esc(v[name] || '')}" ${extra}></div>`;
+  const input = (name, extra = '', required = true) => `<div class="field"><label for="f-${name}">${esc(t(name))}${required ? ' *' : ` <span class="muted">${esc(t('optional'))}</span>`}</label>
+    <input id="f-${name}" name="${name}" ${required ? 'required' : ''} value="${esc(v[name] || '')}" ${extra}></div>`;
   root().innerHTML = `
   ${DEMO ? `<div class="demo-bar">${esc(t('demoBanner'))}</div>` : ''}
   <main class="screen">
@@ -180,10 +256,13 @@ function renderProfile(err = '', draft = null) {
     <p class="muted">${esc(t('profileLead', { email: u.email }))}</p>
     ${err ? `<div class="alert bad" role="alert">${esc(err)}</div>` : ''}
     <form id="pf" class="card">
+      <div class="field"><label for="f-email">${esc(t('email'))}</label>
+        <input id="f-email" value="${esc(u.email)}" readonly>
+        <button class="btn ghost small" type="button" id="pf-email">${esc(t('changeEmail'))}</button></div>
       ${input('lastName', 'autocomplete="family-name" minlength="2" maxlength="60"')}
       ${input('firstName', 'autocomplete="given-name" minlength="2" maxlength="60"')}
       ${input('middleName', 'autocomplete="additional-name" minlength="2" maxlength="60"')}
-      ${input('phone', `type="tel" autocomplete="tel" inputmode="tel" placeholder="${esc(t('phonePh'))}"`)}
+      ${input('phone', `type="tel" autocomplete="tel" inputmode="tel" placeholder="${esc(t('phonePh'))}"`, false)}
       <div class="field"><label for="ct">${esc(t('city'))} *</label>
         <select id="ct" name="city" required><option value="">${esc(t('chooseCity'))}</option>
         ${b.settings.cities.map(c => `<option ${c === v.city ? 'selected' : ''}>${esc(c)}</option>`).join('')}</select></div>
@@ -212,6 +291,7 @@ function renderProfile(err = '', draft = null) {
   form.querySelectorAll('[name="role"]').forEach(x => x.addEventListener('change', syncRole));
   syncRole();
   $('#pf-cancel')?.addEventListener('click', route);
+  $('#pf-email').addEventListener('click', changeEmail);
   $('#pf').addEventListener('submit', async ev => {
     ev.preventDefault();
     const f = new FormData(ev.target);

@@ -21,6 +21,7 @@ var AppCore = (function () {
     holidays:  { sheet: 'Неробочі періоди', key: 'id',    cols: ['id', 'from', 'to', 'title', 'cities', 'createdBy'] },
     overrides: { sheet: 'Ручні статуси',    key: 'key',   cols: ['key', 'email', 'date', 'status', 'by', 'at'] },
     settings:  { sheet: 'Налаштування',     key: 'key',   cols: ['key', 'value'] },
+    codes:     { sheet: 'Коди входу',       key: 'email', cols: ['email', 'hash', 'expiresAt', 'attempts', 'sentAt', 'windowStart', 'sent'] },
     // Накопичувальні аркуші для людей: кожна дія окремим рядком і підсумок дня по кожній людині.
     events:    { sheet: 'Журнал подій',     key: null,    cols: ['date', 'time', 'event', 'fullName', 'email', 'city', 'role', 'details', 'lat', 'lng', 'map', 'device'],
       titles: ['Дата', 'Час', 'Подія', 'ПІБ', 'Пошта', 'Місто', 'Роль', 'Подробиці', 'Широта', 'Довгота', 'На карті', 'Пристрій'] },
@@ -105,7 +106,7 @@ var AppCore = (function () {
       lang: u.lang || '', createdAt: u.createdAt, lastLoginAt: u.lastLoginAt, requestedRole: u.requestedRole || ''
     };
   }
-  function needsProfile(u) { return !u.lastName || !u.firstName || !u.middleName || !u.phone || !u.city || (u.role === 'ambassador' && !u.requestedRole && !u.consentAt); }
+  function needsProfile(u) { return !u.lastName || !u.firstName || !u.middleName || !u.city || (u.role === 'ambassador' && !u.requestedRole && !u.consentAt); }
   function cleanName(v) {
     var x = clean(v, 60);
     return /^[A-Za-zА-Яа-яЁёІіЇїЄєҐґ'’ʼ\- ]{2,}$/.test(x) ? x : '';
@@ -221,7 +222,10 @@ var AppCore = (function () {
   function login(ctx, p, _u, _s, req) {
     var info = ctx.env.verifyIdToken(p.idToken);
     if (!info || !info.email) throw AppError('auth', 'Google token');
-    var email = String(info.email).toLowerCase().trim();
+    return startSession(ctx, String(info.email).toLowerCase().trim(), info, req);
+  }
+
+  function startSession(ctx, email, info, req) {
     var now = ctx.nowIso();
     var corporate = isCorporate(ctx, email, info.hd);
     var u = ctx.get('users', email);
@@ -250,6 +254,92 @@ var AppCore = (function () {
     return { token: token, user: publicUser(u), needsProfile: needsProfile(u) };
   }
 
+  // ---------- вхід кодом на будь-яку пошту ----------
+  var CODE_TTL_MIN = 10, CODE_PAUSE_SEC = 60, CODE_PER_HOUR = 5, CODE_ATTEMPTS = 5, CODE_PER_DAY = 70;   // поштовий ліміт Gmail — 100 листів на добу
+
+  function cleanEmail(v) {
+    var e = clean(v, 120).toLowerCase();
+    return /^[a-z0-9._%+\-]+@[a-z0-9.\-]+\.[a-z]{2,}$/.test(e) ? e : '';
+  }
+  function codeHash(ctx, email, code) { var s = email + ':' + code; return ctx.env.hash ? ctx.env.hash(s) : 'h:' + s; }
+
+  function requestCode(ctx, p) {
+    var email = cleanEmail(p.email);
+    if (!email) throw AppError('bad_request', 'email');
+    if (!ctx.env.sendMail) throw AppError('mail_failed');
+    var now = ctx.env.now().getTime(), ex = ctx.get('codes', email);
+    var inWindow = ex && now - ms(ex.windowStart) < 36e5, sent = inWindow ? +ex.sent || 0 : 0;
+    if (ex && now - ms(ex.sentAt) < CODE_PAUSE_SEC * 1000) throw AppError('too_soon');
+    if (sent >= CODE_PER_HOUR) throw AppError('too_many');
+    var day = ctx.today(), st = settings(ctx), used = st.codeDay === day ? +st.codeCount || 0 : 0;
+    if (used >= CODE_PER_DAY && !isSuperEmail(ctx, email)) throw AppError('too_many');
+    var code = ('00000' + (parseInt(ctx.env.uuid().replace(/-/g, '').slice(0, 8), 16) % 1000000)).slice(-6);
+    try {
+      ctx.env.sendMail(email, 'Код входу: ' + code, 'Ваш код для входу в застосунок «Амбасадори»: ' + code + '\nКод діє ' + CODE_TTL_MIN + ' хвилин. Якщо ви не намагалися увійти, просто не звертайте уваги на цей лист.');
+    } catch (e) { throw AppError('mail_failed'); }
+    ctx.put('codes', {
+      email: email, hash: codeHash(ctx, email, code), expiresAt: new Date(now + CODE_TTL_MIN * 60000).toISOString(), attempts: '0',
+      sentAt: ctx.nowIso(), windowStart: inWindow ? ex.windowStart : ctx.nowIso(), sent: String(sent + 1)
+    });
+    ctx.put('settings', { key: 'codeDay', value: day });
+    ctx.put('settings', { key: 'codeCount', value: String(used + 1) });
+    ctx._settings = null;
+    var out = { sent: true };
+    if (ctx.env.demo) out.demoCode = code;   // у демо листи не надсилаються
+    return out;
+  }
+
+  /** Перевіряє код і гасить його. Помилки не мають коду 'auth', щоб застосунок не викидав із сесії. */
+  function useCode(ctx, email, code) {
+    var ex = ctx.get('codes', email);
+    if (!ex || !ex.hash || ctx.env.now().getTime() > ms(ex.expiresAt) || +ex.attempts >= CODE_ATTEMPTS) throw AppError('code_expired');
+    var row = JSON.parse(JSON.stringify(ex));
+    if (codeHash(ctx, email, String(code || '').replace(/\D/g, '')) !== row.hash) {
+      row.attempts = String((+row.attempts || 0) + 1); ctx.put('codes', row);
+      throw AppError('code_wrong');
+    }
+    row.hash = ''; ctx.put('codes', row);
+  }
+
+  function loginCode(ctx, p, _u, _s, req) {
+    var email = cleanEmail(p.email);
+    if (!email) throw AppError('bad_request', 'email');
+    useCode(ctx, email, p.code);
+    return startSession(ctx, email, { name: '', hd: '' }, req);
+  }
+
+  /** Переносить людину та її дані на іншу пошту. Журнали входів і подій лишаються як історія. */
+  function moveEmail(ctx, from, to, keepToken) {
+    var u = ctx.get('users', from); if (!u) throw AppError('not_found');
+    if (ctx.get('users', to)) throw AppError('exists');
+    if (isSuperEmail(ctx, from) || isSuperEmail(ctx, to)) throw AppError('forbidden');
+    var nu = JSON.parse(JSON.stringify(u));
+    nu.email = to; nu.corporate = isCorporate(ctx, to, '') ? '1' : ''; nu.googleName = '';
+    ctx.put('users', nu); ctx.del('users', from);
+    ['shifts', 'stops'].forEach(function (t) {
+      ctx.all(t).filter(function (r) { return r.email === from; }).forEach(function (r) { var c = JSON.parse(JSON.stringify(r)); c.email = to; ctx.put(t, c); });
+    });
+    ['daysOff', 'overrides', 'report'].forEach(function (t) {
+      ctx.all(t).filter(function (r) { return r.email === from; }).forEach(function (r) {
+        var c = JSON.parse(JSON.stringify(r)); c.email = to; c.key = to + '|' + r.date; ctx.put(t, c); ctx.del(t, r.key);
+      });
+    });
+    ctx.all('sessions').filter(function (s) { return s.email === from; }).forEach(function (s) {
+      var c = JSON.parse(JSON.stringify(s)); c.email = to; if (c.token !== keepToken) c.revoked = '1'; ctx.put('sessions', c);
+    });
+    return nu;
+  }
+
+  /** Людина змінює власну пошту: нову адресу підтверджує кодом. */
+  function changeEmail(ctx, p, u, s) {
+    var to = cleanEmail(p.email);
+    if (!to || to === u.email) throw AppError('bad_request', 'email');
+    useCode(ctx, to, p.code);
+    var nu = moveEmail(ctx, u.email, to, s.token);
+    journal(ctx, 'userSaved', nu, { details: 'пошту змінено: ' + u.email + ' → ' + to });
+    return publicUser(nu);
+  }
+
   function logout(ctx, p, u, s, req) {
     s.revoked = '1'; ctx.put('sessions', s);
     logEvent(ctx, 'logout', u, {}, req.device);
@@ -261,7 +351,7 @@ var AppCore = (function () {
     if (!last) throw AppError('bad_request', 'lastName');
     if (!first) throw AppError('bad_request', 'firstName');
     if (!middle) throw AppError('bad_request', 'middleName');
-    if (!phone) throw AppError('bad_request', 'phone');
+    if (!phone && clean(p.phone, 40)) throw AppError('bad_request', 'phone');
     var city = clean(p.city, 80);
     if (cityList(ctx).indexOf(city) < 0) throw AppError('bad_request', 'city');
     // роль обирають лише під час реєстрації (або поки заявка директора ще не розглянута)
@@ -646,15 +736,67 @@ var AppCore = (function () {
     return publicUser(nu);
   }
 
-  function listUsers(ctx) {
-    return ctx.all('users').map(publicUser).sort(function (a, b) {
+  function ownAmbassador(ctx, director, x) {
+    return x.role === 'ambassador' && !x.requestedRole && !isSuperEmail(ctx, x.email) && J(director.cities, []).indexOf(x.city) >= 0;
+  }
+
+  function listUsers(ctx, p, u) {
+    if (u.role !== 'director' && !isAdmin(u)) throw AppError('forbidden');
+    var rows = ctx.all('users');
+    if (u.role === 'director') rows = rows.filter(function (x) { return ownAmbassador(ctx, u, x); });
+    return rows.map(publicUser).sort(function (a, b) {
       return ROLES.indexOf(b.role) - ROLES.indexOf(a.role) || String(a.city).localeCompare(String(b.city)) || a.name.localeCompare(b.name);
     });
   }
 
+  /** ПІБ і телефон із форми керівника. Порожнє поле дозволене, неправильне — ні. */
+  function applyPerson(nu, p) {
+    if (p.lastName === undefined) { if (p.fullName !== undefined) nu.fullName = clean(p.fullName, 120); return; }
+    ['lastName', 'firstName', 'middleName'].forEach(function (k) {
+      var raw = clean(p[k], 60), v = cleanName(raw);
+      if (raw && !v) throw AppError('bad_request', k);
+      nu[k] = v;
+    });
+    var rawPhone = clean(p.phone, 40), phone = cleanPhone(rawPhone);
+    if (rawPhone && !phone) throw AppError('bad_request', 'phone');
+    nu.phone = phone;
+    var full = [nu.lastName, nu.firstName, nu.middleName].filter(Boolean).join(' ');
+    if (full) nu.fullName = full;
+  }
+
+  function newUser(ctx, email, by) {
+    return { email: email, fullName: '', googleName: '', corporate: isCorporate(ctx, email, '') ? '1' : '', consentAt: '', lang: '', createdAt: ctx.nowIso(), createdBy: by, lastLoginAt: '' };
+  }
+
+  function revokeSessions(ctx, email) {
+    ctx.all('sessions').filter(function (s) { return s.email === email && !truthy(s.revoked); }).forEach(function (s) { s.revoked = '1'; ctx.put('sessions', s); });
+  }
+
+  /** Директор додає й редагує лише амбасадорів своїх міст; роль він змінити не може. */
+  function saveAmbassador(ctx, p, u) {
+    var email = cleanEmail(p.email);
+    if (!email) throw AppError('bad_request', 'email');
+    var ex = ctx.get('users', email);
+    if (p.isNew && ex) throw AppError('exists');
+    if (!p.isNew && !ex) throw AppError('not_found');
+    if (isSuperEmail(ctx, email) || (ex && !ownAmbassador(ctx, u, ex))) throw AppError('forbidden');
+    var city = clean(p.city, 80);
+    if (J(u.cities, []).indexOf(city) < 0 || cityList(ctx).indexOf(city) < 0) throw AppError('bad_request', 'city');
+    var nu = ex ? JSON.parse(JSON.stringify(ex)) : newUser(ctx, email, u.email);
+    applyPerson(nu, p);
+    nu.city = city; nu.role = 'ambassador'; nu.requestedRole = ''; nu.cities = [];
+    nu.active = p.active === false ? '' : '1';
+    ctx.put('users', nu);
+    if (!truthy(nu.active)) revokeSessions(ctx, email);
+    journal(ctx, 'userSaved', u, { details: email + ', амбасадор, ' + city + (truthy(nu.active) ? '' : ', деактивовано') });
+    return publicUser(nu);
+  }
+
   function saveUser(ctx, p, u) {
-    var email = clean(p.email, 120).toLowerCase();
-    if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) throw AppError('bad_request', 'email');
+    if (u.role === 'director') return saveAmbassador(ctx, p, u);
+    if (!isAdmin(u)) throw AppError('forbidden');
+    var email = cleanEmail(p.email);
+    if (!email) throw AppError('bad_request', 'email');
     var role = ROLES.indexOf(p.role) >= 0 ? p.role : 'ambassador';
     var ex = ctx.get('users', email);
     if (p.isNew && ex) throw AppError('exists');
@@ -664,11 +806,17 @@ var AppCore = (function () {
     // адміністраторів призначає й змінює тільки головний адміністратор
     if ((role === 'admin' || (ex && ex.role === 'admin')) && u.role !== 'superadmin' && email !== u.email) throw AppError('forbidden');
     if (email === u.email && (role !== u.role || p.active === false)) throw AppError('self_edit');
+    // нову пошту замість старої ставить тільки головний адміністратор
+    var newEmail = p.newEmail ? cleanEmail(p.newEmail) : '';
+    if (p.newEmail && !newEmail) throw AppError('bad_request', 'email');
+    if (newEmail === email) newEmail = '';
+    if (newEmail) {
+      if (u.role !== 'superadmin' || !ex || isSuperEmail(ctx, email) || isSuperEmail(ctx, newEmail)) throw AppError('forbidden');
+      if (ctx.get('users', newEmail)) throw AppError('exists');
+    }
     var cities = cityList(ctx);
-    var nu = ex ? JSON.parse(JSON.stringify(ex)) : {
-      email: email, googleName: '', corporate: isCorporate(ctx, email, '') ? '1' : '', consentAt: '', lang: '', createdAt: ctx.nowIso(), createdBy: u.email, lastLoginAt: ''
-    };
-    nu.fullName = clean(p.fullName, 120);
+    var nu = ex ? JSON.parse(JSON.stringify(ex)) : newUser(ctx, email, u.email);
+    applyPerson(nu, p);
     nu.city = cities.indexOf(p.city) >= 0 ? p.city : '';
     nu.role = role;
     nu.requestedRole = '';
@@ -676,10 +824,12 @@ var AppCore = (function () {
     nu.active = p.active === false ? '' : '1';
     if (isSuperEmail(ctx, email)) { nu.role = 'superadmin'; nu.active = '1'; }
     ctx.put('users', nu);
-    if (!truthy(nu.active)) {
-      ctx.all('sessions').filter(function (s) { return s.email === email && !truthy(s.revoked); }).forEach(function (s) { s.revoked = '1'; ctx.put('sessions', s); });
-    }
+    if (!truthy(nu.active)) revokeSessions(ctx, email);
     journal(ctx, 'userSaved', u, { details: email + ', роль: ' + nu.role + (truthy(nu.active) ? '' : ', деактивовано') });
+    if (newEmail) {
+      nu = moveEmail(ctx, email, newEmail, '');
+      journal(ctx, 'userSaved', u, { details: 'пошту змінено: ' + email + ' → ' + newEmail });
+    }
     return publicUser(nu);
   }
 
@@ -748,6 +898,9 @@ var AppCore = (function () {
   // ---------- routing ----------
   var ACTIONS = {
     login:        { pub: true, fn: login },
+    requestCode:  { pub: true, fn: requestCode },
+    loginCode:    { pub: true, fn: loginCode },
+    changeEmail:  { incomplete: true, fn: changeEmail },
     bootstrap:    { incomplete: true, fn: bootstrap },
     saveProfile:  { incomplete: true, fn: saveProfile },
     setLang:      { incomplete: true, fn: setLang },
@@ -763,9 +916,9 @@ var AppCore = (function () {
     overview:     { fn: overview },
     getFile:      { fn: getFile },
     listHolidays: { fn: listHolidays },
-    listUsers:    { admin: true, fn: listUsers },
+    listUsers:    { fn: listUsers },
     decideDirector:{ admin: true, fn: decideDirector },
-    saveUser:     { admin: true, fn: saveUser },
+    saveUser:     { fn: saveUser },
     saveHoliday:  { admin: true, fn: saveHoliday },
     deleteHoliday:{ admin: true, fn: deleteHoliday },
     setDayStatus: { admin: true, fn: setDayStatus },

@@ -8,6 +8,7 @@ import { loadLeaflet } from './map.js';
 
 let rootEl = null, boot = null;
 const isAdmin = () => ['admin', 'superadmin'].includes(boot.user.role);
+const isDirector = () => boot.user.role === 'director';
 const COLORS = ['#2563eb', '#db2777', '#16a34a', '#ea580c', '#7c3aed', '#0891b2'];
 
 function getCity() {
@@ -20,11 +21,11 @@ function setCity(c) { localStorage.setItem('adminCity', c); }
 
 function shell(content, active) {
   const city = getCity();
-  const tabs = [['overview', 'home'], ['feed', 'calendar']].concat(isAdmin() ? [['users', 'users'], ['holidays', 'sun'], ['settings', 'settings'], ['logins', 'key']] : []);
+  const tabs = [['overview', 'home'], ['feed', 'calendar']].concat(isAdmin() ? [['users', 'users'], ['holidays', 'sun'], ['settings', 'settings'], ['logins', 'key']] : isDirector() ? [['users', 'users']] : []);
   return `${header()}
   <div class="admin-layout">
     <aside class="admin-side">
-      <nav class="tabs">${tabs.map(([k, ic]) => `<a href="#/${k}" class="${active === k ? 'on' : ''}">${icon(ic)} <span>${esc(t(k))}</span></a>`).join('')}</nav>
+      <nav class="tabs">${tabs.map(([k, ic]) => `<a href="#/${k}" class="${active === k ? 'on' : ''}">${icon(ic)} <span>${esc(t(k === 'users' && isDirector() ? 'ambassadors' : k))}</span></a>`).join('')}</nav>
       ${active === 'feed' ? `<div class="admin-bar"><label for="city-sel">${esc(t('city'))}</label>
         <select id="city-sel">${(boot.allowedCities || []).map(c => `<option ${c === city ? 'selected' : ''}>${esc(c)}</option>`).join('')}</select></div>` : ''}
     </aside>
@@ -264,7 +265,7 @@ async function drawMap(r) {
 
 // ---------- користувачі ----------
 async function renderUsers() {
-  rootEl.innerHTML = shell(`<div class="row between"><h1>${esc(t('users'))}</h1><button class="btn primary small" id="add-user">${icon('plus')} ${esc(t('addUser'))}</button></div><div id="users"><div class="spinner"></div></div>`, 'users');
+  rootEl.innerHTML = shell(`<div class="row between"><h1>${esc(t(isDirector() ? 'ambassadors' : 'users'))}</h1><button class="btn primary small" id="add-user">${icon('plus')} ${esc(t(isDirector() ? 'addAmbassador' : 'addUser'))}</button></div><div id="users"><div class="spinner"></div></div>`, 'users');
   bindShell();
   $('#add-user').addEventListener('click', () => editUser(null));
   try {
@@ -286,7 +287,7 @@ async function renderUsers() {
         <div class="small">${u.role === 'director' ? esc(u.cities.join(', ') || '—') : u.role === 'ambassador' ? esc(u.city || '—') : esc(t('allCities'))}
           ${u.active ? '' : ` · <b class="bad-text">${esc(t('inactive'))}</b>`}</div>
         <div class="muted small">${esc(t('lastLogin'))}: ${u.lastLoginAt ? new Date(u.lastLoginAt).toLocaleString() : esc(t('never'))}</div>
-      </li>`).join('')}</ul>`;
+      </li>`).join('')}</ul>${list.length ? '' : `<div class="alert muted">${esc(t('noAmbassadors'))}</div>`}`;
     $$('[data-decide]').forEach(b => b.addEventListener('click', async () => {
       const who = list.find(x => x.email === b.dataset.who), approve = !!b.dataset.decide;
       if (!await confirmDialog(t(approve ? 'approveAsk' : 'rejectAsk'), `${who.fullName} · ${who.city}`, t(approve ? 'approve' : 'reject'), t('cancel'), approve ? 'primary' : 'danger')) return;
@@ -297,33 +298,52 @@ async function renderUsers() {
 }
 
 function editUser(u) {
-  const isNew = !u;
+  const isNew = !u, dir = isDirector();
   u = u || { email: '', fullName: '', city: '', role: 'ambassador', cities: [], active: true };
-  const cities = boot.settings.cities;
-  // адміністраторів призначає тільки головний адміністратор
-  const roles = u.role === 'superadmin' ? ['superadmin'] : boot.user.role === 'superadmin' ? ['ambassador', 'director', 'admin']
+  const cities = dir ? boot.allowedCities || [] : boot.settings.cities;
+  // адміністраторів призначає тільки головний адміністратор; директор веде лише амбасадорів
+  const roles = dir ? ['ambassador'] : u.role === 'superadmin' ? ['superadmin'] : boot.user.role === 'superadmin' ? ['ambassador', 'director', 'admin']
     : u.role === 'admin' ? ['admin'] : ['ambassador', 'director'];
+  const canMove = !isNew && boot.user.role === 'superadmin' && u.role !== 'superadmin';
+  // у записів, доданих лише з повним ім'ям, розкладаємо його по полях
+  const parts = String(u.fullName || '').split(' ');
+  const val = { lastName: u.lastName || parts[0] || '', firstName: u.firstName || parts[1] || '', middleName: u.middleName || parts.slice(2).join(' '), phone: u.phone || '' };
+  const text = (name, extra = '') => `<div class="field"><label>${esc(t(name))}</label><input name="${name}" value="${esc(val[name])}" ${extra}></div>`;
+  const cityField = `<select name="city" ${dir ? 'required' : ''}><option value="">—</option>${cities.map(c => `<option ${c === u.city || (dir && cities.length === 1) ? 'selected' : ''}>${esc(c)}</option>`).join('')}</select>`;
   const m = modal({
-    title: isNew ? t('addUser') : t('editUser'),
+    title: isNew ? t(dir ? 'addAmbassador' : 'addUser') : t('editUser'),
     body: `<form id="uf">
-      <div class="field"><label>${esc(t('email'))}</label><input name="email" type="email" required value="${esc(u.email)}" ${isNew ? '' : 'readonly'}></div>
-      <div class="field"><label>${esc(t('fullName'))}</label><input name="fullName" value="${esc(u.fullName || '')}"></div>
-      <div class="field"><label>${esc(t('role'))}</label><select name="role">${roles.map(r => `<option value="${r}" ${r === u.role ? 'selected' : ''}>${esc(t('role_' + r))}</option>`).join('')}</select></div>
-      <div class="field" data-for="ambassador"><label>${esc(t('city'))}</label><select name="city"><option value="">—</option>${cities.map(c => `<option ${c === u.city ? 'selected' : ''}>${esc(c)}</option>`).join('')}</select></div>
+      <div class="field"><label>${esc(t('email'))}</label><input name="email" type="email" required value="${esc(u.email)}" ${isNew || canMove ? '' : 'readonly'}>
+        ${canMove ? `<p class="muted small">${esc(t('moveEmailHint'))}</p>` : ''}</div>
+      ${text('lastName')}${text('firstName')}${text('middleName')}${text('phone', 'type="tel"')}
+      <div class="field" ${dir ? 'hidden' : ''}><label>${esc(t('role'))}</label><select name="role">${roles.map(r => `<option value="${r}" ${r === u.role ? 'selected' : ''}>${esc(t('role_' + r))}</option>`).join('')}</select></div>
+      <div class="field" data-for="ambassador"><label>${esc(t('city'))}</label>${cityField}</div>
       <div class="field" data-for="director"><label>${esc(t('directorCities'))}</label><div class="checks">${cities.map(c => `<label class="check"><input type="checkbox" name="cities" value="${esc(c)}" ${u.cities.includes(c) ? 'checked' : ''}> ${esc(c)}</label>`).join('')}</div></div>
       <label class="check"><input type="checkbox" name="active" ${u.active ? 'checked' : ''}> ${esc(t('active'))}</label>
     </form>`,
-    actions: [{ label: t('cancel') }, { label: t('save'), kind: 'primary', onClick: el => { submit(el); return false; } }]
+    actions: [{ label: t('cancel') }, { label: t('save'), kind: 'primary', onClick: () => { submit(); return false; } }]
   });
   const form = $('#uf', m.el);
   const sync = () => { const r = form.role.value; $$('[data-for]', form).forEach(x => { x.hidden = x.dataset.for !== r; }); };
   form.role.addEventListener('change', sync); sync();
   async function submit() {
     const f = new FormData(form);
+    const typed = String(f.get('email')).trim().toLowerCase();
+    const data = {
+      isNew, email: isNew ? typed : u.email, lastName: f.get('lastName'), firstName: f.get('firstName'), middleName: f.get('middleName'), phone: f.get('phone'),
+      role: f.get('role'), city: f.get('city'), cities: f.getAll('cities'), active: !!f.get('active')
+    };
+    if (canMove && typed !== u.email) {
+      if (!await confirmDialog(t('moveEmailAsk'), `${u.email} → ${typed}`, t('save'), t('cancel'), 'primary')) return;
+      data.newEmail = typed;
+    }
     try {
-      await call('saveUser', { isNew, email: f.get('email'), fullName: f.get('fullName'), role: f.get('role'), city: f.get('city'), cities: f.getAll('cities'), active: !!f.get('active') });
+      await call('saveUser', data);
       m.close(); toast(t('userSaved')); renderUsers();
-    } catch (e) { toast(errText(e), 'bad'); }
+    } catch (e) {
+      const field = 'err_' + e.message;
+      toast(e.code === 'bad_request' && t(field) !== field ? t(field) : errText(e), 'bad');
+    }
   }
 }
 
@@ -424,8 +444,8 @@ function draw() {
   if (h !== lastHash) { lastHash = h; window.scrollTo(0, 0); }
   const m = h.match(/^#\/day\/(\d{4}-\d{2}-\d{2})$/);
   if (m) return renderDay(m[1]);
+  if (h === '#/users' && (isAdmin() || isDirector())) return renderUsers();
   if (isAdmin()) {
-    if (h === '#/users') return renderUsers();
     if (h === '#/holidays') return renderHolidays();
     if (h === '#/settings') return renderSettings();
     if (h === '#/logins') return renderLogins();

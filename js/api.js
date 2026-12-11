@@ -30,7 +30,7 @@ export async function call(action, payload = {}) {
     try { res = await r.json(); } catch (e) { throw mkErr('network', 'bad json', true); }
   }
   if (!res.ok) {
-    if ((res.error === 'auth' || res.error === 'inactive') && action !== 'login' && onAuthLost) onAuthLost(res.error);
+    if ((res.error === 'auth' || res.error === 'inactive') && action !== 'login' && action !== 'loginCode' && onAuthLost) onAuthLost(res.error);
     throw mkErr(res.error, res.message);
   }
   return res.data;
@@ -64,6 +64,7 @@ export function demoEnv() {
     hm: d => hm(d),
     uuid,
     superadmins: ['admin@company.ua'],
+    sendMail() {},
     spreadsheetUrl: '',
     verifyIdToken(idToken) {
       try { const x = JSON.parse(String(idToken).replace(/^demo:/, '')); return { email: x.email, name: x.name || '', hd: x.hd || '' }; } catch (e) { return null; }
