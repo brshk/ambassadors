@@ -311,3 +311,11 @@ img.full { max-width: 100%; border-radius: 12px; display: block; margin-bottom: 
 .requests{margin-bottom:20px}
 .req-actions{margin-top:10px}
 .req-alert{display:block;text-decoration:none;font-weight:600;margin-bottom:12px}
+
+/* вхід кодом на пошту */
+.or-line { display: flex; align-items: center; gap: 12px; margin: 14px 0; color: var(--muted); font-size: .85rem; }
+.or-line::before, .or-line::after { content: ''; flex: 1; border-top: 1px solid currentColor; opacity: .25; }
+.signin form { text-align: left; }
+.signin form .btn + .btn { margin-top: 8px; }
+.code-in { font-size: 1.5rem; letter-spacing: .4em; text-align: center; }
+#pf-email { margin-top: 6px; }
