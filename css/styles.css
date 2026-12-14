@@ -319,3 +319,12 @@ img.full { max-width: 100%; border-radius: 12px; display: block; margin-bottom: 
 .signin form .btn + .btn { margin-top: 8px; }
 .code-in { font-size: 1.5rem; letter-spacing: .4em; text-align: center; }
 #pf-email { margin-top: 6px; }
+
+/* режим «у кишені»: чорний екран майже не витрачає заряд на OLED */
+.pocket { position: fixed; inset: 0; z-index: 10000; background: #000; color: #777; display: flex; flex-direction: column; align-items: center; justify-content: space-between; padding: calc(env(safe-area-inset-top) + 48px) 24px calc(env(safe-area-inset-bottom) + 32px); text-align: center; touch-action: none; overscroll-behavior: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
+.pocket p { margin: 8px 0; }
+.pocket-time { font-size: 3rem; font-variant-numeric: tabular-nums; color: #999; }
+.pocket-warn { color: #e0a63a; }
+.pocket-hint { font-size: .85rem; max-width: 300px; }
+.pocket-unlock { width: 100%; max-width: 320px; padding: 20px; border-radius: 40px; border: 1px solid #333; background: #000 linear-gradient(#222, #222) no-repeat left / 0 100%; color: #888; font: inherit; touch-action: none; }
+.pocket-unlock.holding { background-size: 100% 100%; transition: background-size 1.5s linear; }
