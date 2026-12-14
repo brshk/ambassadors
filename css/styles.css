@@ -117,7 +117,7 @@ input:focus, select:focus, textarea:focus { outline: 0; border-color: var(--prim
 .sync-pill { font-size: .78rem; font-weight: 700; padding: 4px 11px; border-radius: 99px; }
 .sync-pill.wait { background: var(--warn-soft); color: var(--warn); }
 .sync-pill.off { background: var(--grey-soft); color: var(--muted); }
-.sync-pill.bad { background: var(--bad-soft); color: var(--bad); }
+.sync-pill.bad { background: var(--bad-soft); color: var(--bad); cursor: pointer; }
 
 .lang-switch, .seg { display: inline-flex; background: var(--surface-2); border-radius: 12px; padding: 3px; gap: 2px; }
 .lang-switch button, .seg button { border: 0; background: transparent; color: var(--muted); border-radius: 9px; padding: 6px 13px; font: inherit; font-weight: 700; font-size: .85rem; cursor: pointer; min-height: 36px; }
