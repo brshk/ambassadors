@@ -78,13 +78,18 @@ async function run() {
         if (item.action === 'syncShift' && onShiftResult) onShiftResult(res);
         emit();
       } catch (e) {
-        if (e.network || e.code === 'retry' || e.code === 'server_error' || e.code === 'auth') { item.tries++; await tx('queue', 'readwrite', s => s.put(item)); break; }
+        const upload = item.action === 'uploadFile';
+        if (e.network || e.code === 'retry' || e.code === 'server_error' || e.code === 'auth') {
+          item.tries++;
+          // файл, який сервер не може прийняти, не повинен назавжди тримати за собою дані зміни
+          if (upload && (e.code === 'retry' || e.code === 'server_error')) item.hard = (item.hard || 0) + 1;
+          if (upload && item.hard >= (e.code === 'server_error' ? 5 : 20)) { await park(item, e.code); emit(); continue; }
+          await tx('queue', 'readwrite', s => s.put(item)); break;
+        }
         // постійна помилка: відкладаємо, щоб не блокувати чергу
         item.tries++; item.error = e.code || String(e);
-        if (item.tries >= 3) {
-          await tx('queue', 'readwrite', s => s.delete(item.id));
-          await tx('failed', 'readwrite', s => s.put({ ...item, blob: undefined }));
-        } else await tx('queue', 'readwrite', s => s.put(item));
+        if (item.tries >= 3) await park(item, item.error);
+        else await tx('queue', 'readwrite', s => s.put(item));
         emit();
         if (item.tries < 3) break;
       }
@@ -92,6 +97,31 @@ async function run() {
   } finally {
     inflightId = null; running = false;
   }
+}
+
+/** Відкладає запит, який сервер не приймає. Фото й аудіо лишаються на телефоні разом із файлом. */
+async function park(item, error) {
+  // спершу копія в «відкладені», потім видалення з черги: файл не губиться, навіть якщо застосунок закриють
+  await tx('failed', 'readwrite', s => s.put({ ...item, error }));
+  await tx('queue', 'readwrite', s => s.delete(item.id));
+}
+
+const canRetry = x => x.action === 'uploadFile' && !!x.blob;
+
+export async function failedInfo() {
+  const f = await getAll('failed');
+  return { retryable: f.filter(canRetry).length, total: f.length, codes: [...new Set(f.map(x => x.error).filter(Boolean))].join(', ') };
+}
+
+/** Повертає відкладені фото й аудіо в кінець черги. */
+export async function retryFailed() {
+  const f = (await getAll('failed')).filter(canRetry);
+  for (const { id, error, ...item } of f) {
+    await tx('queue', 'readwrite', s => s.add({ ...item, tries: 0, hard: 0 }));
+    await tx('failed', 'readwrite', s => s.delete(id));
+  }
+  if (f.length) { emit(); kick(); }
+  return f.length;
 }
 
 export async function clearAll() {
@@ -102,3 +132,5 @@ export async function clearAll() {
 
 window.addEventListener('online', () => kick());
 setInterval(() => kick(), 30000);
+// кожен запуск застосунку дає відкладеним файлам ще одну спробу (напр. після виправлення на сервері)
+retryFailed().catch(() => {});

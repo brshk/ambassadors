@@ -1,7 +1,7 @@
 import { t, getLang, setLang } from './i18n.js';
 import { call, DEMO, getToken, setToken, setAuthLostHandler, demoReset } from './api.js';
-import { $, esc, toast, errText, modal, ymd, roleKey } from './util.js';
-import { onQueueChange, stats, kick, clearAll } from './queue.js';
+import { $, esc, toast, errText, modal, ymd, roleKey, confirmDialog } from './util.js';
+import { onQueueChange, stats, kick, clearAll, failedInfo, retryFailed } from './queue.js';
 import { seedDemo, DEMO_USERS } from './demo.js';
 import { icon, LOGO } from './icons.js';
 import { installCard, bindInstall } from './install.js';
@@ -71,7 +71,16 @@ export function openMenu(rerender) {
 
 export function bindHeader(rerender) {
   $('#menu-btn')?.addEventListener('click', () => openMenu(rerender));
+  $('#sync-pill')?.addEventListener('click', showFailed);
   updateSyncPill();
+}
+
+/** Дотик по «! N»: що не вивантажилось і повторна спроба. */
+async function showFailed() {
+  if (!$('#sync-pill')?.classList.contains('bad')) return;
+  const f = await failedInfo();
+  if (!f.retryable) return toast(t('syncLost', { n: f.total, e: f.codes }), 'bad');
+  if (await confirmDialog(t('syncKeptTitle'), t('syncKept', { n: f.retryable, e: f.codes }), t('retry'), t('cancel'))) await retryFailed();
 }
 
 async function updateSyncPill(st) {

@@ -15,7 +15,7 @@ var AppCore = (function () {
     sessions:  { sheet: 'Сесії',            key: 'token', cols: ['token', 'email', 'createdAt', 'lastSeenAt', 'device', 'revoked'] },
     shifts:    { sheet: 'Зміни',            key: 'id',    cols: ['id', 'email', 'city', 'date', 'startedAt', 'endedAt', 'pauses', 'distanceM', 'autoClosed', 'trackingGaps', 'lastPointAt', 'reminded', 'updatedAt'] },
     track:     { sheet: 'Трек',             key: 'key',   cols: ['key', 'shiftId', 'seq', 'points'] },
-    stops:     { sheet: 'Зупинки',          key: 'id',    cols: ['id', 'shiftId', 'email', 'city', 'date', 'name', 'arrivedAt', 'leftAt', 'lat', 'lng', 'updatedAt'] },
+    stops:     { sheet: 'Зупинки',          key: 'id',    cols: ['id', 'shiftId', 'email', 'city', 'date', 'name', 'arrivedAt', 'leftAt', 'lat', 'lng', 'updatedAt', 'photos', 'audio'] },
     files:     { sheet: 'Файли',            key: 'id',    cols: ['id', 'stopId', 'kind', 'name', 'mime', 'size', 'driveId', 'createdAt', 'shiftId'] },
     daysOff:   { sheet: 'Вихідні',          key: 'key',   cols: ['key', 'email', 'date', 'reason', 'at'] },
     holidays:  { sheet: 'Неробочі періоди', key: 'id',    cols: ['id', 'from', 'to', 'title', 'cities', 'createdBy'] },
@@ -164,7 +164,7 @@ var AppCore = (function () {
   var EVENT_NAMES = {
     login: 'Вхід', logout: 'Вихід', profile: 'Анкету заповнено', blocked: 'Спроба входу (заблокований)',
     shiftStart: 'Початок зміни', pause: 'Пауза', resume: 'Продовження після паузи', shiftEnd: 'Кінець зміни', autoClose: 'Автозавершення зміни',
-    gps: 'Місцезнаходження', stop: 'Прибуття на зупинку', leave: 'Відхід із зупинки', photo: 'Фото', audio: 'Аудіо',
+    gps: 'Місцезнаходження', stop: 'Прибуття на зупинку', leave: 'Відхід із зупинки', photo: 'Фото', audio: 'Аудіо', attached: 'Прикріплено',
     dayOff: 'Вихідний', dayOffCancel: 'Вихідний скасовано',
     gpsGranted: 'Дозвіл на геодані надано', gpsDenied: 'Дозвіл на геодані відхилено', install: 'Застосунок встановлено на телефон',
     userSaved: 'Адмін: змінено користувача', holidaySaved: 'Адмін: неробочий період', holidayDeleted: 'Адмін: видалено неробочий період',
@@ -468,11 +468,25 @@ var AppCore = (function () {
       id: id, shiftId: sh.id, email: u.email, city: sh.city, date: sh.date, name: name,
       arrivedAt: validIso(p.arrivedAt), leftAt: validIso(p.leftAt),
       lat: isFinite(+p.lat) && p.lat !== null && p.lat !== '' ? +p.lat : '', lng: isFinite(+p.lng) && p.lng !== null && p.lng !== '' ? +p.lng : '',
-      updatedAt: ctx.nowIso()
+      updatedAt: ctx.nowIso(),
+      // скільки прикріпили на телефоні (щоб порівняти з тим, що дійшло на Диск)
+      photos: attached(p.photos, ex && ex.photos), audio: attached(p.audio, ex && ex.audio)
     });
     if (!ex) journal(ctx, 'stop', u, { at: row.arrivedAt, details: name, lat: row.lat, lng: row.lng });
     if (row.leftAt && !oldLeft) journal(ctx, 'leave', u, { at: row.leftAt, details: name });
     updateReport(ctx, u.email, sh.date);
+    return true;
+  }
+
+  // порожньо = застосунок старої версії не повідомив
+  function attached(sent, old) {
+    return sent === undefined ? (old || '') : Math.max(+old || 0, Math.min(Math.max(Math.floor(+sent) || 0, 0), 100));
+  }
+
+  /** Фото й аудіо після зміни: скільки прикріпили, окремим рядком у журналі. */
+  function noteMedia(ctx, p, u) {
+    var sh = ownShift(ctx, u, clean(p.shiftId, 64));
+    journal(ctx, 'attached', u, { details: 'після зміни ' + sh.date + ': фото ' + attached(p.photos, 0) + ', аудіо ' + attached(p.audio, 0) });
     return true;
   }
 
@@ -1003,6 +1017,7 @@ var AppCore = (function () {
     addTrack:     { role: 'ambassador', fn: addTrack },
     syncStop:     { role: 'ambassador', fn: syncStop },
     uploadFile:   { role: 'ambassador', fn: uploadFile },
+    noteMedia:    { role: 'ambassador', fn: noteMedia },
     setDayOff:    { role: 'ambassador', fn: setDayOff },
     feed:         { fn: feed },
     day:          { fn: day },

@@ -32,7 +32,8 @@ function shiftPayload(s) {
 function queueShift() { return enqueue({ action: 'syncShift', payload: shiftPayload(shift), coalesce: 'shift:' + shift.id }); }
 function queueStop(st) {
   return enqueue({ action: 'syncStop', ref: st.id, coalesce: 'stop:' + st.id,
-    payload: { id: st.id, shiftId: shift?.id || st.shiftId, name: st.name, arrivedAt: st.arrivedAt, leftAt: st.leftAt || '', lat: st.lat, lng: st.lng } });
+    payload: { id: st.id, shiftId: shift?.id || st.shiftId, name: st.name, arrivedAt: st.arrivedAt, leftAt: st.leftAt || '', lat: st.lat, lng: st.lng,
+      photos: st.photos || 0, audio: st.audio ? 1 : 0 } });
 }
 
 // ---------- геолокація ----------
@@ -411,6 +412,7 @@ async function saveReport() {
   if (recorder) { recorder.stop(); await new Promise(r => setTimeout(r, 300)); }
   if (!s.photos.length && !s.audio) return toast(t('reportEmpty'), 'bad');
   stopDraft = null;
+  await enqueue({ action: 'noteMedia', payload: { shiftId: s.shiftId, photos: s.photos.length, audio: s.audio ? 1 : 0 } });
   await queueMedia(s, s.shiftId, { shiftId: s.shiftId });
   const last = lastShift();
   if (last && last.id === s.shiftId) {
