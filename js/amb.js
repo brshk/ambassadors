@@ -9,7 +9,7 @@ import { geoCard, bindGeoCard, getPosition, setFix, showHelp } from './geo.js';
 import { openPocket, closePocket } from './pocket.js';
 
 let rootEl = null, boot = null;
-const ROUGH_ACC_M = 500, MIN_STEP_M = 15, MAX_ACC_M = 80, HEARTBEAT_MS = 30000, GAP_MS = 5 * 60000, LEAVE_STOP_M = 150;
+const ROUGH_ACC_M = 500, MIN_STEP_M = 15, MAX_ACC_M = 80, WEAK_WARN_MS = 60000, HEARTBEAT_MS = 30000, GAP_MS = 5 * 60000, LEAVE_STOP_M = 150;
 
 // ---------- стан зміни (localStorage, переживає перезапуск) ----------
 const key = () => 'shift_' + (boot?.user?.email || '');
@@ -36,7 +36,7 @@ function queueStop(st) {
 }
 
 // ---------- геолокація ----------
-let watchId = null, heartbeat = null, wakeLock = null, lastFix = null, lastFlush = Date.now();
+let watchId = null, heartbeat = null, wakeLock = null, lastFix = null, weakSince = 0, lastFlush = Date.now();
 
 async function requestWakeLock() {
   try { if ('wakeLock' in navigator && !wakeLock && document.visibilityState === 'visible') { wakeLock = await navigator.wakeLock.request('screen'); wakeLock.addEventListener('release', () => { wakeLock = null; }); } } catch (e) { /* */ }
@@ -45,6 +45,7 @@ function releaseWakeLock() { try { wakeLock?.release(); } catch (e) { /* */ } wa
 
 function startWatch() {
   if (!('geolocation' in navigator) || watchId !== null) return;
+  weakSince = 0;
   watchId = navigator.geolocation.watchPosition(onPosition, onGeoError, { enableHighAccuracy: true, maximumAge: 5000, timeout: 60000 });
   requestWakeLock();
   if (!heartbeat) heartbeat = setInterval(onHeartbeat, HEARTBEAT_MS);
@@ -67,8 +68,10 @@ function onPosition(pos) {
   const c = pos.coords;
   lastFix = { lat: c.latitude, lng: c.longitude, acc: Math.round(c.accuracy), t: now };
   shift.lastAliveAt = new Date(now).toISOString();
+  if (c.accuracy <= MAX_ACC_M) weakSince = 0; else if (!weakSince) weakSince = now;
   renderGps(lastFix);
   renderAccWarn();
+  if (roughFix()) warnOnce();
   if (c.accuracy > MAX_ACC_M) { shift.lastPointAt = new Date(now).toISOString(); saveShift(shift); return; }
   const p = { lat: c.latitude, lng: c.longitude };
   const prev = shift.lastPos;
@@ -110,6 +113,7 @@ function checkGap() {
 function onHeartbeat() {
   if (!shift || shift.endedAt) return;
   checkGap();
+  renderAccWarn();
   if (!isPaused()) shift.lastAliveAt = new Date().toISOString();
   const limit = (boot.settings.remindAfterHours || 5) * 3600000;
   if (!shift.reminded && workedMs() >= limit) {
@@ -153,7 +157,7 @@ async function startShift() {
   flushTrack();
   startWatch();
   draw();
-  if (roughFix()) modal({ title: t('roughGpsTitle'), body: `<p>${esc(t('roughGps'))}</p>`, actions: [{ label: t('close') }] });
+  if (roughFix()) warnOnce();
 }
 
 async function pauseShift(reason, comment = '') {
@@ -443,8 +447,41 @@ function renderGps(fix, denied = false) {
   el.className = 'gps ' + (denied ? 'bad' : fix && fix.acc <= 50 ? 'ok' : 'wait');
 }
 const roughFix = () => !!lastFix && lastFix.acc > ROUGH_ACC_M;
+// точки з похибкою понад MAX_ACC_M у маршрут не пишуться, тож про це треба сказати вголос
+function gpsProblem() {
+  if (!lastFix) return '';
+  if (roughFix()) return 'rough';
+  return weakSince && Date.now() - weakSince >= WEAK_WARN_MS ? 'weak' : '';
+}
+const gpsProblemText = kind => t(kind === 'rough' ? 'routeRough' : 'routeWeak', { acc: `±${lastFix.acc} ${t('m')}` });
+function gpsAlert() {
+  const kind = gpsProblem();
+  return `<div class="gps-alert" id="acc-warn" role="alert" ${kind ? '' : 'hidden'}>
+    <h3>${icon('alert')} ${esc(t('routeOffTitle'))}</h3>
+    <p id="acc-text">${kind ? esc(gpsProblemText(kind)) : ''}</p>
+    <button type="button" class="btn danger wide" id="acc-help">${icon('settings')} ${esc(t('routeFixBtn'))}</button>
+  </div>`;
+}
 function renderAccWarn() {
-  const el = $('#acc-warn'); if (el) el.hidden = !roughFix();
+  const el = $('#acc-warn'); if (!el) return;
+  const kind = gpsProblem();
+  el.hidden = !kind;
+  if (kind) $('#acc-text', el).textContent = gpsProblemText(kind);
+}
+function showAccHelp() {
+  const ios = /iPhone|iPad|iPod/.test(navigator.userAgent);
+  const steps = t(ios ? 'preciseIos' : 'preciseAndroid').split('|');
+  modal({
+    title: t('preciseTitle'),
+    body: `<ol class="steps">${steps.map(s => `<li>${esc(s)}</li>`).join('')}</ol>`,
+    actions: [{ label: t('close'), kind: 'primary' }]
+  });
+}
+/** Інструкція сама відкривається раз за зміну, коли телефон дає лише приблизне місце. */
+function warnOnce() {
+  if (!shift || shift.accWarned || document.querySelector('.modal-wrap') || location.hash === '#/stop') return;
+  shift.accWarned = true; saveShift(shift);
+  showAccHelp();
 }
 function renderDistance() {
   const el = $('#dist'); if (el && shift) el.textContent = fmtDist(shift.distanceM);
@@ -480,7 +517,7 @@ function pocketInfo() {
     time: fmtDur(workedMs(), true),
     distance: `${t('statDist')}: ${fmtDist(shift.distanceM)}`,
     gps: ago === null ? t('pocketNoFix') : `${t('pocketLastFix', { ago: ago < 90 ? `${ago} ${t('secShort')}` : `${Math.round(ago / 60)} ${t('minShort')}` })} · ±${lastFix.acc} ${t('m')}`,
-    warn: roughFix() ? t('roughGps') : !('wakeLock' in navigator) || (!wakeLock && document.visibilityState === 'visible') ? t('pocketNoLock') : ''
+    warn: gpsProblem() ? `${t('routeOffTitle')}. ${gpsProblemText(gpsProblem())}` : !('wakeLock' in navigator) || (!wakeLock && document.visibilityState === 'visible') ? t('pocketNoLock') : ''
   };
 }
 
@@ -510,6 +547,7 @@ function renderHome() {
     const paused = isPaused();
     const lp = shift.pauses[shift.pauses.length - 1];
     body = `
+    ${paused ? '' : gpsAlert()}
     <section class="shift-card ${paused ? 'paused' : 'working'}">
       <div class="shift-state"><span class="pulse"></span>${esc(t(paused ? 'paused' : 'working'))}</div>
       ${ring(`<div class="timer" id="timer">00:00:00</div><div class="goal">${esc(t('shiftGoal', { h: b.settings.remindAfterHours || 5 }))}</div>`)}
@@ -522,7 +560,6 @@ function renderHome() {
       </div>
     </section>
     ${paused ? '' : `<button class="btn danger big" id="alert">${icon('siren')} ${esc(t('alertBtn'))}</button>
-      <p class="card warn-card" id="acc-warn" ${roughFix() ? '' : 'hidden'}>${esc(t('roughGps'))}</p>
       <button class="btn soft big" id="pocket">${icon('moon')} ${esc(t('pocketBtn'))}</button>
       <p class="muted small center-text">${esc(t('keepOpen'))}</p>`}
     <div class="stats">
@@ -568,6 +605,7 @@ function renderHome() {
   bindNav();
   bindGeoCard();
   $('#start')?.addEventListener('click', startShift);
+  $('#acc-help')?.addEventListener('click', showAccHelp);
   $('#report')?.addEventListener('click', openReport);
   $('#dayoff')?.addEventListener('click', askDayOff);
   $('#dayoff-cancel')?.addEventListener('click', cancelDayOff);
