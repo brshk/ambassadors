@@ -9,10 +9,9 @@ import { loadLeaflet } from './map.js';
 
 let rootEl = null, boot = null;
 const isAdmin = () => ['admin', 'superadmin'].includes(boot.user.role);
-const isDirector = () => boot.user.role === 'director';
 const isViewer = () => ['director', 'marketer'].includes(boot.user.role);
-// нових людей додають і запрошують адміністратори та директор; маркетолог лише редагує
-const canAdd = () => isAdmin() || isDirector();
+// нових людей додають і запрошують адміністратори, директор і маркетолог
+const canAdd = () => isAdmin() || isViewer();
 const personHref = email => '#/amb/' + encodeURIComponent(email);
 const COLORS = ['#2563eb', '#db2777', '#16a34a', '#ea580c', '#7c3aed', '#0891b2'];
 
@@ -333,13 +332,21 @@ async function drawMap(r) {
 
 // ---------- користувачі ----------
 async function renderUsers() {
-  rootEl.innerHTML = shell(`<div class="row between"><h1>${esc(t(isViewer() ? 'ambassadors' : 'users'))}</h1>${canAdd() ? `<button class="btn primary small" id="add-user">${icon('plus')} ${esc(t(isDirector() ? 'addAmbassador' : 'addUser'))}</button>` : ''}</div><div id="users"><div class="spinner"></div></div>`, 'users');
+  rootEl.innerHTML = shell(`<div class="row between"><h1>${esc(t(isViewer() ? 'ambassadors' : 'users'))}</h1>${canAdd() ? `<button class="btn primary small" id="add-user">${icon('plus')} ${esc(t(isViewer() ? 'addAmbassador' : 'addUser'))}</button>` : ''}</div><div id="users"><div class="spinner"></div></div>`, 'users');
   bindShell();
   $('#add-user')?.addEventListener('click', () => editUser(null, renderUsers));
   const box = $('#users');
   await loader('listUsers', {}, box, list => {
     const requests = isAdmin() ? list.filter(u => u.requestedRole && u.active) : [];
-    box.innerHTML = `${requests.length ? `<section class="requests"><h2>${esc(t('requestsTitle'))}</h2><ul class="user-list">${requests.map(u => `
+    const moves = isAdmin() ? list.filter(u => u.cityRequest && u.active && ['director', 'marketer'].includes(u.role)) : [];
+    box.innerHTML = `${moves.length ? `<section class="requests"><h2>${esc(t('cityRequestsTitle'))}</h2><ul class="user-list">${moves.map(u => `
+      <li class="card">
+        <b>${esc(u.fullName || u.name)}</b> <span class="chip role-${u.role}">${esc(t('role_' + u.role))}</span>
+        <div class="muted small">${esc(u.email)}</div>
+        <div class="small">${esc(t(u.cityRequest.type === 'add' ? 'cityReqAdd' : 'cityReqChange', { city: u.cityRequest.city }))} · ${esc(t('cityNow', { city: u.cities.join(', ') || '—' }))}</div>
+        <div class="row gap req-actions"><button class="btn primary small" data-city="1" data-who="${esc(u.email)}">${esc(t('approve'))}</button>
+          <button class="btn ghost small" data-city="" data-who="${esc(u.email)}">${esc(t('reject'))}</button></div>
+      </li>`).join('')}</ul></section>` : ''}${requests.length ? `<section class="requests"><h2>${esc(t('requestsTitle'))}</h2><ul class="user-list">${requests.map(u => `
       <li class="card">
         <b>${esc(u.fullName || u.googleName || '—')}</b> <span class="chip role-${u.requestedRole}">${esc(t('role_' + u.requestedRole))}</span>
         <div class="muted small">${esc(u.email)} · ${esc(u.corporate ? t('corporate') : t('personal'))}</div>
@@ -356,6 +363,11 @@ async function renderUsers() {
           ${u.active ? '' : ` · <b class="bad-text">${esc(t('inactive'))}</b>`}</div>
         <div class="muted small">${esc(t('lastLogin'))}: ${u.lastLoginAt ? new Date(u.lastLoginAt).toLocaleString() : esc(t('never'))}</div>
       </li>`).join('')}</ul>${list.length ? '' : `<div class="alert muted">${esc(t('noAmbassadors'))}</div>`}`;
+    $$('[data-city]').forEach(b => b.addEventListener('click', async () => {
+      const who = list.find(x => x.email === b.dataset.who), approve = !!b.dataset.city, rq = who.cityRequest;
+      if (!await confirmDialog(t(approve ? 'approveAsk' : 'rejectAsk'), `${who.fullName || who.name} · ${t(rq.type === 'add' ? 'cityReqAdd' : 'cityReqChange', { city: rq.city })}`, t(approve ? 'approve' : 'reject'), t('cancel'), approve ? 'primary' : 'danger')) return;
+      try { await call('decideCity', { email: who.email, approve }); toast(t('userSaved')); renderUsers(); } catch (e) { toast(errText(e), 'bad'); }
+    }));
     $$('[data-decide]').forEach(b => b.addEventListener('click', async () => {
       const who = list.find(x => x.email === b.dataset.who), approve = !!b.dataset.decide;
       if (!await confirmDialog(t(approve ? 'approveAsk' : 'rejectAsk'), `${who.fullName} · ${t('role_' + who.requestedRole)} · ${who.city}`, t(approve ? 'approve' : 'reject'), t('cancel'), approve ? 'primary' : 'danger')) return;
@@ -381,7 +393,8 @@ function editUser(u, done) {
   const parts = String(u.fullName || '').split(' ');
   const val = { lastName: u.lastName || parts[0] || '', firstName: u.firstName || parts[1] || '', middleName: u.middleName || parts.slice(2).join(' '), phone: u.phone || '' };
   const text = (name, extra = '') => `<div class="field"><label>${esc(t(name))}</label><input name="${name}" value="${esc(val[name])}" ${extra}></div>`;
-  const cityField = `<select name="city" ${dir ? 'required' : ''}><option value="">—</option>${cities.map(c => `<option ${c === u.city || (dir && cities.length === 1) ? 'selected' : ''}>${esc(c)}</option>`).join('')}</select>`;
+  // директор і маркетолог обирають місто лише новій людині
+  const cityField = `<select name="city" ${dir ? 'required' : ''} ${dir && !isNew ? 'disabled' : ''}><option value="">—</option>${cities.map(c => `<option ${c === u.city || (dir && cities.length === 1) ? 'selected' : ''}>${esc(c)}</option>`).join('')}</select>`;
   const m = modal({
     title: isNew ? t(dir ? 'addAmbassador' : 'addUser') : t('editUser'),
     body: `<form id="uf">
@@ -403,7 +416,7 @@ function editUser(u, done) {
     const typed = String(f.get('email')).trim().toLowerCase();
     const data = {
       isNew, email: isNew ? typed : u.email, lastName: f.get('lastName'), firstName: f.get('firstName'), middleName: f.get('middleName'), phone: f.get('phone'),
-      role: f.get('role'), city: f.get('city'), cities: f.getAll('cities'), active: !!f.get('active')
+      role: f.get('role'), city: dir && !isNew ? u.city : f.get('city'), cities: f.getAll('cities'), active: !!f.get('active')
     };
     if (canMove && typed !== u.email) {
       if (!await confirmDialog(t('moveEmailAsk'), `${u.email} → ${typed}`, t('save'), t('cancel'), 'primary')) return;

@@ -10,7 +10,7 @@ var AppCore = (function () {
   'use strict';
 
   var TABLES = {
-    users:     { sheet: 'Користувачі',      key: 'email', cols: ['email', 'fullName', 'googleName', 'city', 'role', 'cities', 'active', 'corporate', 'consentAt', 'lang', 'createdAt', 'createdBy', 'lastLoginAt', 'lastName', 'firstName', 'middleName', 'phone', 'requestedRole'] },
+    users:     { sheet: 'Користувачі',      key: 'email', cols: ['email', 'fullName', 'googleName', 'city', 'role', 'cities', 'active', 'corporate', 'consentAt', 'lang', 'createdAt', 'createdBy', 'lastLoginAt', 'lastName', 'firstName', 'middleName', 'phone', 'requestedRole', 'cityRequest'] },
     logins:    { sheet: 'Входи',            key: null,    cols: ['at', 'event', 'email', 'googleName', 'fullName', 'city', 'role', 'corporate', 'hd', 'device'] },
     sessions:  { sheet: 'Сесії',            key: 'token', cols: ['token', 'email', 'createdAt', 'lastSeenAt', 'device', 'revoked'] },
     shifts:    { sheet: 'Зміни',            key: 'id',    cols: ['id', 'email', 'city', 'date', 'startedAt', 'endedAt', 'pauses', 'distanceM', 'autoClosed', 'trackingGaps', 'lastPointAt', 'reminded', 'updatedAt'] },
@@ -98,7 +98,7 @@ var AppCore = (function () {
 
   // ---------- users / roles ----------
   function isAdmin(u) { return u && (u.role === 'admin' || u.role === 'superadmin'); }
-  // директор і маркетолог бачать і редагують лише амбасадорів своїх міст; додає нових і запрошує тільки директор
+  // директор і маркетолог бачать і редагують лише амбасадорів своїх міст; додають нових і запрошують теж; своє місто змінюють лише через адміністратора
   function isViewer(u) { return u && (u.role === 'director' || u.role === 'marketer'); }
   function canSee(ctx, u, t) { return isAdmin(u) || (isViewer(u) && ownAmbassador(ctx, u, t)); }
   function displayName(u) { return (u && (u.fullName || u.googleName || u.email)) || ''; }
@@ -109,7 +109,7 @@ var AppCore = (function () {
       chief: u.email === SUPERS[0],
       email: u.email, fullName: u.fullName, lastName: u.lastName || '', firstName: u.firstName || '', middleName: u.middleName || '', phone: u.phone || '', googleName: u.googleName, name: displayName(u), city: u.city, role: isSuper ? 'superadmin' : u.role,
       cities: J(u.cities, []), active: truthy(u.active), corporate: truthy(u.corporate), consent: !!u.consentAt,
-      lang: u.lang || '', createdAt: u.createdAt, lastLoginAt: u.lastLoginAt, requestedRole: u.requestedRole || ''
+      lang: u.lang || '', createdAt: u.createdAt, lastLoginAt: u.lastLoginAt, requestedRole: u.requestedRole || '', cityRequest: J(u.cityRequest, null)
     };
   }
   function needsProfile(u) { return !u.lastName || !u.firstName || !u.middleName || !u.city || (u.role === 'ambassador' && !u.requestedRole && !u.consentAt); }
@@ -168,7 +168,7 @@ var AppCore = (function () {
     dayOff: 'Вихідний', dayOffCancel: 'Вихідний скасовано',
     gpsGranted: 'Дозвіл на геодані надано', gpsDenied: 'Дозвіл на геодані відхилено', install: 'Застосунок встановлено на телефон',
     userSaved: 'Адмін: змінено користувача', holidaySaved: 'Адмін: неробочий період', holidayDeleted: 'Адмін: видалено неробочий період',
-    dayStatus: 'Адмін: статус дня', settingsSaved: 'Адмін: змінено налаштування', invited: 'Надіслано запрошення'
+    dayStatus: 'Адмін: статус дня', settingsSaved: 'Адмін: змінено налаштування', invited: 'Надіслано запрошення', cityAsked: 'Запит на зміну міста'
   };
   var PAUSE_NAMES = { alert: 'Повітряна тривога', personal: 'Особисті справи', tech: 'Технічна проблема', other: 'Інше' };
   var STATUS_NAMES = { worked: 'Відпрацював', active: 'На зміні', dayoff: 'Вихідний', holiday: 'Неробочий період', missed: 'Пропуск', none: '' };
@@ -362,6 +362,11 @@ var AppCore = (function () {
     if (!phone && clean(p.phone, 40)) throw AppError('bad_request', 'phone');
     var city = clean(p.city, 80);
     if (cityList(ctx).indexOf(city) < 0) throw AppError('bad_request', 'city');
+    // місто обирають один раз; далі його міняє тільки адміністратор
+    if (!isAdmin(u)) {
+      if (u.city && cityList(ctx).indexOf(u.city) >= 0) { if (city !== u.city) throw AppError('bad_request', 'city_locked'); }
+      else if (isViewer(u) && J(u.cities, []).length && J(u.cities, []).indexOf(city) < 0) throw AppError('bad_request', 'city');
+    }
     // роль обирають лише під час реєстрації (або поки заявка директора ще не розглянута)
     var requested = u.requestedRole || '';
     if (u.role === 'ambassador' && p.role && (needsProfile(u) || requested)) requested = p.role === 'director' || p.role === 'marketer' ? p.role : '';
@@ -806,7 +811,7 @@ var AppCore = (function () {
       st.shiftIds.forEach(function (id) { var pt = lastBy[id]; if (pt && (!best || pt[0] > best[0])) best = pt; });
       st.last = best; delete st.shiftIds;
     });
-    return { date: date, today: ctx.today(), now: ctx.nowIso(), cities: cities, people: people, requests: isAdmin(u) ? directorRequests(ctx).length : 0 };
+    return { date: date, today: ctx.today(), now: ctx.nowIso(), cities: cities, people: people, requests: isAdmin(u) ? directorRequests(ctx).length + cityRequests(ctx).length : 0 };
   }
 
   function bootstrap(ctx, p, u) {
@@ -830,6 +835,56 @@ var AppCore = (function () {
   // ---------- admin ----------
   function directorRequests(ctx) {
     return ctx.all('users').filter(function (x) { return !!x.requestedRole && truthy(x.active) && !needsProfile(x); });
+  }
+  function cityRequests(ctx) {
+    return ctx.all('users').filter(function (x) { return isViewer(x) && !!J(x.cityRequest, null) && truthy(x.active); });
+  }
+  var CITY_WAIT_MS = 10 * 60000;
+
+  /** Пошти всіх, хто може підтвердити запит. */
+  function adminEmails(ctx) {
+    var list = (ctx.env.superadmins || []).map(function (e) { return String(e).toLowerCase().trim(); });
+    ctx.all('users').forEach(function (x) { if (isAdmin(x) && truthy(x.active) && list.indexOf(x.email) < 0) list.push(x.email); });
+    return list;
+  }
+
+  /** Директор або маркетолог просить додати чи змінити своє місто. */
+  function requestCity(ctx, p, u) {
+    if (!isViewer(u)) throw AppError('forbidden');
+    var city = clean(p.city, 80), type = p.type === 'change' ? 'change' : 'add', mine = J(u.cities, []);
+    if (cityList(ctx).indexOf(city) < 0) throw AppError('bad_request', 'city');
+    if (mine.indexOf(city) >= 0 && (type === 'add' || mine.length === 1)) throw AppError('bad_request', 'city_same');
+    var prev = J(u.cityRequest, null);
+    if (prev && prev.city === city && prev.type === type) return publicUser(u);
+    if (prev && ctx.env.now().getTime() - ms(prev.at) < CITY_WAIT_MS) throw AppError('bad_request', 'city_wait');
+    var nu = JSON.parse(JSON.stringify(u));
+    nu.cityRequest = JSON.stringify({ type: type, city: city, at: ctx.nowIso() });
+    ctx.put('users', nu);
+    var what = (type === 'add' ? 'додати місто ' : 'змінити місто на ') + city;
+    journal(ctx, 'cityAsked', u, { details: what });
+    if (ctx.env.sendMail) adminEmails(ctx).forEach(function (to) {
+      try {
+        ctx.env.sendMail(to, 'Запит на місто: ' + displayName(u),
+          displayName(u) + ' (' + u.email + ', ' + (u.role === 'director' ? 'директор' : 'маркетолог') + ') просить ' + what + '.\n' +
+          'Зараз: ' + (mine.join(', ') || '—') + '.\n\nПідтвердити або відхилити: ' + APP_URL + '#/users');
+      } catch (e) { /* запит однаково видно в застосунку */ }
+    });
+    return publicUser(nu);
+  }
+
+  function decideCity(ctx, p, u) {
+    var email = cleanEmail(p.email), ex = ctx.get('users', email), rq = ex && J(ex.cityRequest, null);
+    if (!rq || !isViewer(ex)) throw AppError('not_found');
+    var nu = JSON.parse(JSON.stringify(ex));
+    nu.cityRequest = '';
+    if (p.approve) {
+      var mine = J(ex.cities, []);
+      if (rq.type === 'change') { nu.cities = [rq.city]; nu.city = rq.city; }
+      else { if (mine.indexOf(rq.city) < 0) mine.push(rq.city); nu.cities = mine; }
+    }
+    ctx.put('users', nu);
+    journal(ctx, 'userSaved', u, { details: email + (p.approve ? ', місто підтверджено: ' : ', запит на місто відхилено: ') + rq.city });
+    return publicUser(nu);
   }
 
   /** Адміністратор підтверджує або відхиляє заявку на роль директора. */
@@ -880,9 +935,8 @@ var AppCore = (function () {
     ctx.all('sessions').filter(function (s) { return s.email === email && !truthy(s.revoked); }).forEach(function (s) { s.revoked = '1'; ctx.put('sessions', s); });
   }
 
-  /** Директор і маркетолог ведуть лише амбасадорів своїх міст і роль не змінюють; нових додає тільки директор. */
+  /** Директор і маркетолог ведуть лише амбасадорів своїх міст і роль не змінюють; місто наявного амбасадора міняє тільки адміністратор. */
   function saveAmbassador(ctx, p, u) {
-    if (p.isNew && u.role !== 'director') throw AppError('forbidden');
     var email = cleanEmail(p.email);
     if (!email) throw AppError('bad_request', 'email');
     var ex = ctx.get('users', email);
@@ -891,6 +945,7 @@ var AppCore = (function () {
     if (isSuperEmail(ctx, email) || (ex && !ownAmbassador(ctx, u, ex))) throw AppError('forbidden');
     var city = clean(p.city, 80);
     if (J(u.cities, []).indexOf(city) < 0 || cityList(ctx).indexOf(city) < 0) throw AppError('bad_request', 'city');
+    if (ex && ex.city && ex.city !== city) throw AppError('forbidden');
     var nu = ex ? JSON.parse(JSON.stringify(ex)) : newUser(ctx, email, u.email);
     applyPerson(nu, p);
     nu.city = city; nu.role = 'ambassador'; nu.requestedRole = ''; nu.cities = [];
@@ -930,6 +985,7 @@ var AppCore = (function () {
     nu.city = cities.indexOf(p.city) >= 0 ? p.city : '';
     nu.role = role;
     nu.requestedRole = '';
+    nu.cityRequest = '';   // адміністратор щойно задав міста сам
     nu.cities = (Array.isArray(p.cities) ? p.cities : []).filter(function (c) { return cities.indexOf(c) >= 0; });
     nu.active = p.active === false ? '' : '1';
     if (isSuperEmail(ctx, email)) { nu.role = 'superadmin'; nu.active = '1'; }
@@ -945,9 +1001,9 @@ var AppCore = (function () {
 
   var APP_URL = 'https://itstep-ambassadors.vercel.app/';
 
-  /** Лист-запрошення: адміністратор шле будь-кому, директор — своїм амбасадорам. */
+  /** Лист-запрошення: адміністратор шле будь-кому, директор і маркетолог — своїм амбасадорам. */
   function invite(ctx, p, u) {
-    if (!isAdmin(u) && u.role !== 'director') throw AppError('forbidden');
+    if (!isAdmin(u) && !isViewer(u)) throw AppError('forbidden');
     var t = ctx.get('users', cleanEmail(p.email)); if (!t) throw AppError('not_found');
     if (!canSee(ctx, u, t)) throw AppError('forbidden');
     if (!truthy(t.active)) throw AppError('inactive');
@@ -1053,6 +1109,8 @@ var AppCore = (function () {
     listHolidays: { fn: listHolidays },
     listUsers:    { fn: listUsers },
     decideDirector:{ admin: true, fn: decideDirector },
+    decideCity:   { admin: true, fn: decideCity },
+    requestCity:  { fn: requestCity },
     saveUser:     { fn: saveUser },
     saveHoliday:  { admin: true, fn: saveHoliday },
     deleteHoliday:{ admin: true, fn: deleteHoliday },

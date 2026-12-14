@@ -277,6 +277,31 @@ function changeEmail() {
   }
 }
 
+// ---------- запит директора чи маркетолога на місто ----------
+function askCity() {
+  const u = state.boot.user;
+  const m = modal({
+    title: t('askCity'),
+    body: `<p class="muted small">${esc(t('askCityText'))}</p>
+      <div class="field"><label class="check"><input type="radio" name="ct-type" value="add" checked> ${esc(t('askAdd'))}</label>
+        <label class="check"><input type="radio" name="ct-type" value="change"> ${esc(t('askChange'))}</label></div>
+      <div class="field"><label for="ct-new">${esc(t('city'))}</label><select id="ct-new"><option value="">${esc(t('chooseCity'))}</option>
+        ${state.boot.settings.cities.map(c => `<option>${esc(c)}</option>`).join('')}</select></div>`,
+    actions: [{ label: t('cancel') }, { label: t('askSend'), kind: 'primary', onClick: () => { send(); return false; } }]
+  });
+  async function send() {
+    const city = $('#ct-new', m.el).value, type = $('[name="ct-type"]:checked', m.el).value;
+    if (!city) return toast(t('chooseCity'), 'bad');
+    try {
+      state.boot.user = await call('requestCity', { city, type });
+      m.close(); toast(t('askSent')); renderProfile();
+    } catch (e) {
+      const field = 'err_' + e.message;
+      toast(t(field) !== field ? t(field) : errText(e), 'bad');
+    }
+  }
+}
+
 // ---------- анкета (прізвище, ім'я, по батькові, телефон, місто, згода) ----------
 function renderProfile(err = '', draft = null) {
   const b = state.boot, u = b.user;
@@ -286,6 +311,10 @@ function renderProfile(err = '', draft = null) {
   const v = draft || u;
   const asked = v.role && v.role !== 'ambassador' ? v.role : !draft ? u.requestedRole : '';
   const wanted = asked === 'director' || asked === 'marketer' ? asked : 'ambassador';
+  // місто обирають один раз; далі його міняє адміністратор
+  const staff = u.role === 'director' || u.role === 'marketer';
+  const locked = !['admin', 'superadmin'].includes(u.role) && !!u.city && b.settings.cities.includes(u.city);
+  const cityOptions = !locked && staff && u.cities.length ? u.cities : b.settings.cities;
   const input = (name, extra = '', required = true) => `<div class="field"><label for="f-${name}">${esc(t(name))}${required ? ' *' : ` <span class="muted">${esc(t('optional'))}</span>`}</label>
     <input id="f-${name}" name="${name}" ${required ? 'required' : ''} value="${esc(v[name] || '')}" ${extra}></div>`;
   root().innerHTML = `
@@ -304,8 +333,12 @@ function renderProfile(err = '', draft = null) {
       ${input('middleName', 'autocomplete="additional-name" minlength="2" maxlength="60"')}
       ${input('phone', `type="tel" autocomplete="tel" inputmode="tel" placeholder="${esc(t('phonePh'))}"`, false)}
       <div class="field"><label for="ct">${esc(t('city'))} *</label>
-        <select id="ct" name="city" required><option value="">${esc(t('chooseCity'))}</option>
-        ${b.settings.cities.map(c => `<option ${c === v.city ? 'selected' : ''}>${esc(c)}</option>`).join('')}</select></div>
+        <select id="ct" name="city" required ${locked ? 'disabled' : ''}><option value="">${esc(t('chooseCity'))}</option>
+        ${cityOptions.map(c => `<option ${c === (locked ? u.city : v.city) ? 'selected' : ''}>${esc(c)}</option>`).join('')}</select>
+        ${locked && !staff ? `<p class="muted small">${esc(t('cityLocked'))}</p>` : ''}
+        ${staff && !b.needsProfile ? `<p class="muted small">${esc(t('myCities', { city: u.cities.join(', ') || '—' }))}</p>
+        ${u.cityRequest ? `<p class="small">${esc(t('cityPending', { what: t(u.cityRequest.type === 'add' ? 'cityReqAdd' : 'cityReqChange', { city: u.cityRequest.city }) }))}</p>` : ''}
+        <button class="btn ghost small" type="button" id="pf-city">${esc(t('askCity'))}</button>` : ''}</div>
       ${pickRole ? `<fieldset class="field role-pick"><legend>${esc(t('role'))} *</legend>
         <label class="check"><input type="radio" name="role" value="ambassador" ${wanted === 'ambassador' ? 'checked' : ''}> ${esc(t('role_ambassador'))}</label>
         <label class="check"><input type="radio" name="role" value="director" ${wanted === 'director' ? 'checked' : ''}> ${esc(t('role_director'))}</label>
@@ -333,10 +366,11 @@ function renderProfile(err = '', draft = null) {
   syncRole();
   $('#pf-cancel')?.addEventListener('click', route);
   $('#pf-email').addEventListener('click', changeEmail);
+  $('#pf-city')?.addEventListener('click', askCity);
   $('#pf').addEventListener('submit', async ev => {
     ev.preventDefault();
     const f = new FormData(ev.target);
-    const data = { lastName: f.get('lastName'), firstName: f.get('firstName'), middleName: f.get('middleName'), phone: f.get('phone'), city: f.get('city') };
+    const data = { lastName: f.get('lastName'), firstName: f.get('firstName'), middleName: f.get('middleName'), phone: f.get('phone'), city: locked ? u.city : f.get('city') };
     if (pickRole) data.role = f.get('role');
     try {
       const r = await call('saveProfile', { ...data, consent: amb && !isStaff() ? (u.consent || !!f.get('consent')) : false, lang: getLang() });
@@ -429,7 +463,7 @@ function savedBoot() {
   } catch (e) { return null; }
 }
 
-const shape = b => JSON.stringify([b.user.role, b.user.cities, b.user.city, b.user.name, b.allowedCities, b.settings?.cities, !!b.needsProfile, b.user.requestedRole]);
+const shape = b => JSON.stringify([b.user.role, b.user.cities, b.user.cityRequest, b.user.city, b.user.name, b.allowedCities, b.settings?.cities, !!b.needsProfile, b.user.requestedRole]);
 
 export function route() {
   const b = state.boot; if (!b) return;
