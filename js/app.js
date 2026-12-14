@@ -33,11 +33,40 @@ function bindLang(rootEl, rerender) {
 
 const initials = u => ((u?.firstName?.[0] || u?.name?.[0] || '') + (u?.lastName?.[0] || '')).toUpperCase();
 
+// Стара адреса лишилась тільки для того, щоб довідправити незавершене й показати нову.
+const NEW_URL = 'https://itstep-ambassadors.vercel.app/';
+const OLD_ADDRESS = location.hostname === 'brshk.github.io';
+
+/** Чи є на телефоні те, що на нову адресу не перенесеться: відкрита зміна або черга. */
+async function hasUnsent() {
+  if (Object.keys(localStorage).some(k => k.startsWith('shift_'))) return true;
+  const [st, f] = await Promise.all([stats(), failedInfo()]);
+  return st.pending > 0 || f.retryable > 0;
+}
+
+function renderMoved() {
+  root().innerHTML = `
+  <main class="screen">
+    <div class="row between brand"><span class="row gap">${LOGO}<b>${esc(t('appName'))}</b></span>${langSwitch()}</div>
+    <h1>${esc(t('movedTitle'))}</h1>
+    <p>${esc(t('movedText'))}</p>
+    <section class="card">
+      <ol class="steps"><li>${esc(t('moved1'))}</li><li>${esc(t('moved2'))}</li><li>${esc(t('moved3'))}</li></ol>
+      <p class="small"><b>${esc(NEW_URL)}</b></p>
+      <a class="btn primary big" href="${NEW_URL}" target="_blank" rel="noopener">${esc(t('movedOpen'))}</a>
+      <button class="btn soft wide" id="moved-copy">${esc(t('movedCopy'))}</button>
+    </section>
+  </main>`;
+  bindLang(root(), renderMoved);
+  $('#moved-copy').addEventListener('click', () => navigator.clipboard.writeText(NEW_URL).then(() => toast(t('movedCopied'))).catch(() => {}));
+}
+
 /** Шапка застосунку: аватар, ім'я, статус синхронізації, меню. */
 export function header(extra = '') {
   const u = state.boot?.user;
   return `
   ${DEMO ? `<div class="demo-bar">${esc(t('demoBanner'))}</div>` : ''}
+  ${OLD_ADDRESS ? `<div class="alert bad">${esc(t('movedSoon'))}</div>` : ''}
   <header class="topbar">
     <button class="avatar" id="menu-btn" aria-label="${esc(t('navProfile'))}">${esc(initials(u))}</button>
     <div class="who">
@@ -362,6 +391,7 @@ function renderSetup() {
 
 // ---------- boot / routing ----------
 export async function boot() {
+  if (OLD_ADDRESS && !(await hasUnsent())) return renderMoved();
   if (!getToken()) return renderLogin();
   // амбасадору спершу показуємо збережене на телефоні, свіже з сервера підтягуємо потім
   const saved = !state.boot && savedBoot();
