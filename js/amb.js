@@ -6,6 +6,7 @@ import { $, $$, esc, uuid, ymd, hm, fmtDur, fmtDist, fmtDate, haversine, toast, 
 import { header, bindHeader, openMenu, state, rerender } from './app.js';
 import { icon } from './icons.js';
 import { geoCard, bindGeoCard, getPosition, setFix, showHelp } from './geo.js';
+import { openPocket, closePocket } from './pocket.js';
 
 let rootEl = null, boot = null;
 const MIN_STEP_M = 15, MAX_ACC_M = 80, HEARTBEAT_MS = 30000, GAP_MS = 5 * 60000, LEAVE_STOP_M = 150;
@@ -427,6 +428,17 @@ function startReminderDue() {
   return hm(new Date()) >= b.settings.startReminderTime;
 }
 
+function pocketInfo() {
+  if (!shift || shift.endedAt || isPaused()) return null;
+  const ago = lastFix ? Math.round((Date.now() - lastFix.t) / 1000) : null;
+  return {
+    time: fmtDur(workedMs(), true),
+    distance: `${t('statDist')}: ${fmtDist(shift.distanceM)}`,
+    gps: ago === null ? t('pocketNoFix') : `${t('pocketLastFix', { ago: ago < 90 ? `${ago} ${t('secShort')}` : `${Math.round(ago / 60)} ${t('minShort')}` })} · ±${lastFix.acc} ${t('m')}`,
+    warn: !('wakeLock' in navigator) || (!wakeLock && document.visibilityState === 'visible') ? t('pocketNoLock') : ''
+  };
+}
+
 const RING = 2 * Math.PI * 92;
 function ring(inner) {
   return `<div class="ring"><svg viewBox="0 0 200 200" aria-hidden="true"><circle class="ring-bg" cx="100" cy="100" r="92"/>
@@ -465,6 +477,7 @@ function renderHome() {
       </div>
     </section>
     ${paused ? '' : `<button class="btn danger big" id="alert">${icon('siren')} ${esc(t('alertBtn'))}</button>
+      <button class="btn soft big" id="pocket">${icon('moon')} ${esc(t('pocketBtn'))}</button>
       <p class="muted small center-text">${esc(t('keepOpen'))}</p>`}
     <div class="stats">
       ${showDist ? stat('route', t('statDist'), fmtDist(shift.distanceM), 'dist') : ''}
@@ -510,6 +523,7 @@ function renderHome() {
   $('#dayoff')?.addEventListener('click', askDayOff);
   $('#dayoff-cancel')?.addEventListener('click', cancelDayOff);
   $('#add-stop')?.addEventListener('click', openStop);
+  $('#pocket')?.addEventListener('click', () => { requestWakeLock(); openPocket(pocketInfo); });
   $('#alert')?.addEventListener('click', () => pauseShift('alert'));
   $('#pause')?.addEventListener('click', askPause);
   $('#resume')?.addEventListener('click', resumeShift);
@@ -544,6 +558,7 @@ async function renderHistory() {
 // ---------- вхідна точка ----------
 let unsub = null;
 function draw() {
+  if (!pocketInfo()) closePocket();
   const h = location.hash;
   if (h === '#/stop' && shift) return renderStopForm();
   if (h === '#/history') return renderHistory();
