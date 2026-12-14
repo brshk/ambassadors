@@ -328,3 +328,6 @@ img.full { max-width: 100%; border-radius: 12px; display: block; margin-bottom: 
 .pocket-hint { font-size: .85rem; max-width: 300px; }
 .pocket-unlock { width: 100%; max-width: 320px; padding: 20px; border-radius: 40px; border: 1px solid #333; background: #000 linear-gradient(#222, #222) no-repeat left / 0 100%; color: #888; font: inherit; touch-action: none; }
 .pocket-unlock.holding { background-size: 100% 100%; transition: background-size 1.5s linear; }
+
+.warn-card { border: 1px solid #e0a63a; font-size: .9rem; }
+.warn-card[hidden] { display: none; }
