@@ -99,9 +99,12 @@ var AppCore = (function () {
   // ---------- users / roles ----------
   function isAdmin(u) { return u && (u.role === 'admin' || u.role === 'superadmin'); }
   function displayName(u) { return (u && (u.fullName || u.googleName || u.email)) || ''; }
+  var SUPERS = []; // пошти з повними правами; перша в списку — головний адміністратор
   function publicUser(u) {
+    var isSuper = SUPERS.indexOf(u.email) >= 0;
     return {
-      email: u.email, fullName: u.fullName, lastName: u.lastName || '', firstName: u.firstName || '', middleName: u.middleName || '', phone: u.phone || '', googleName: u.googleName, name: displayName(u), city: u.city, role: u.role,
+      chief: u.email === SUPERS[0],
+      email: u.email, fullName: u.fullName, lastName: u.lastName || '', firstName: u.firstName || '', middleName: u.middleName || '', phone: u.phone || '', googleName: u.googleName, name: displayName(u), city: u.city, role: isSuper ? 'superadmin' : u.role,
       cities: J(u.cities, []), active: truthy(u.active), corporate: truthy(u.corporate), consent: !!u.consentAt,
       lang: u.lang || '', createdAt: u.createdAt, lastLoginAt: u.lastLoginAt, requestedRole: u.requestedRole || ''
     };
@@ -150,6 +153,7 @@ var AppCore = (function () {
     if (!u) throw AppError('auth');
     if (!truthy(u.active)) throw AppError('inactive');
     u = JSON.parse(JSON.stringify(u)); lockRole(ctx, u);
+    if (isSuperEmail(ctx, u.email) && (u.role !== 'superadmin' || u.requestedRole)) { u.role = 'superadmin'; u.requestedRole = ''; ctx.put('users', u); }
     if (now - ms(s.lastSeenAt) > 10 * 60000) { s.lastSeenAt = ctx.nowIso(); ctx.put('sessions', s); }
     return { user: u, session: s };
   }
@@ -931,6 +935,7 @@ var AppCore = (function () {
   function handleRequest(req, env) {
     try {
       req = req || {};
+      SUPERS = (env.superadmins || []).map(function (e) { return String(e).toLowerCase().trim(); });
       var a = ACTIONS[req.action];
       if (!a) throw AppError('unknown_action');
       var ctx = new Ctx(env), user = null, session = null;

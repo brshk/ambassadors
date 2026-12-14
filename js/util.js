@@ -136,3 +136,6 @@ export function deviceLabel() {
   const pwa = matchMedia('(display-mode: standalone)').matches || navigator.standalone ? ' PWA' : '';
   return `${os} ${br}${pwa}`;
 }
+
+// другий і наступні повні адміністратори підписані просто «Адміністратор»
+export const roleKey = u => 'role_' + (u.role === 'superadmin' && u.chief === false ? 'admin' : u.role);

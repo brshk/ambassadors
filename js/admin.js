@@ -1,7 +1,7 @@
 // Панель керівництва: директор (перегляд своїх міст) і адміністратори (усе).
 import { t } from './i18n.js';
 import { call } from './api.js';
-import { $, $$, esc, ymd, hm, addDays, fmtDate, fmtDur, fmtDist, fmtSize, toast, modal, confirmDialog, errText, statusChip, flagChips, base64ToBlob } from './util.js';
+import { $, $$, esc, ymd, hm, addDays, fmtDate, fmtDur, fmtDist, fmtSize, toast, modal, confirmDialog, errText, statusChip, flagChips, base64ToBlob, roleKey } from './util.js';
 import { header, bindHeader, state, rerender } from './app.js';
 import { icon } from './icons.js';
 import { loadLeaflet } from './map.js';
@@ -280,7 +280,7 @@ async function renderUsers() {
           <button class="btn ghost small" data-decide="" data-who="${esc(u.email)}">${esc(t('reject'))}</button></div>
       </li>`).join('')}</ul></section>` : ''}<ul class="user-list">${list.map(u => `
       <li class="card user ${u.active ? '' : 'off'}" data-email="${esc(u.email)}">
-        <div class="row between"><b>${esc(u.fullName || u.googleName || '—')}</b><span class="chip role-${u.role}">${esc(u.requestedRole ? t('awaiting') : t('role_' + u.role))}</span></div>
+        <div class="row between"><b>${esc(u.fullName || u.googleName || '—')}</b><span class="chip role-${u.role}">${esc(u.requestedRole ? t('awaiting') : t(roleKey(u)))}</span></div>
         <div class="muted small">${esc(u.email)} · ${esc(u.corporate ? t('corporate') : t('personal'))}</div>
         ${u.phone ? `<div class="small"><a href="tel:${esc(u.phone)}">${esc(u.phone)}</a></div>` : ''}
         ${u.googleName ? `<div class="muted small">Google: ${esc(u.googleName)}</div>` : ''}
@@ -316,7 +316,7 @@ function editUser(u) {
       <div class="field"><label>${esc(t('email'))}</label><input name="email" type="email" required value="${esc(u.email)}" ${isNew || canMove ? '' : 'readonly'}>
         ${canMove ? `<p class="muted small">${esc(t('moveEmailHint'))}</p>` : ''}</div>
       ${text('lastName')}${text('firstName')}${text('middleName')}${text('phone', 'type="tel"')}
-      <div class="field" ${dir ? 'hidden' : ''}><label>${esc(t('role'))}</label><select name="role">${roles.map(r => `<option value="${r}" ${r === u.role ? 'selected' : ''}>${esc(t('role_' + r))}</option>`).join('')}</select></div>
+      <div class="field" ${dir ? 'hidden' : ''}><label>${esc(t('role'))}</label><select name="role">${roles.map(r => `<option value="${r}" ${r === u.role ? 'selected' : ''}>${esc(t(r === u.role ? roleKey(u) : 'role_' + r))}</option>`).join('')}</select></div>
       <div class="field" data-for="ambassador"><label>${esc(t('city'))}</label>${cityField}</div>
       <div class="field" data-for="director"><label>${esc(t('directorCities'))}</label><div class="checks">${cities.map(c => `<label class="check"><input type="checkbox" name="cities" value="${esc(c)}" ${u.cities.includes(c) ? 'checked' : ''}> ${esc(c)}</label>`).join('')}</div></div>
       <label class="check"><input type="checkbox" name="active" ${u.active ? 'checked' : ''}> ${esc(t('active'))}</label>

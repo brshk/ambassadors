@@ -1,6 +1,6 @@
 import { t, getLang, setLang } from './i18n.js';
 import { call, DEMO, getToken, setToken, setAuthLostHandler, demoReset } from './api.js';
-import { $, esc, toast, errText, modal, ymd } from './util.js';
+import { $, esc, toast, errText, modal, ymd, roleKey } from './util.js';
 import { onQueueChange, stats, kick, clearAll } from './queue.js';
 import { seedDemo, DEMO_USERS } from './demo.js';
 import { icon, LOGO } from './icons.js';
@@ -42,7 +42,7 @@ export function header(extra = '') {
     <button class="avatar" id="menu-btn" aria-label="${esc(t('navProfile'))}">${esc(initials(u))}</button>
     <div class="who">
       <div class="who-name">${esc(u?.firstName ? u.firstName + ' ' + u.lastName : u?.name || '')}</div>
-      <div class="who-sub">${esc(t('role_' + (u?.role || 'ambassador')))}${u?.city && u.role === 'ambassador' ? ' · ' + esc(u.city) : ''}</div>
+      <div class="who-sub">${esc(t(u ? roleKey(u) : 'role_ambassador'))}${u?.city && u.role === 'ambassador' ? ' · ' + esc(u.city) : ''}</div>
     </div>
     ${extra}
     <span id="sync-pill" class="sync-pill" hidden></span>
