@@ -16,7 +16,7 @@ var AppCore = (function () {
     shifts:    { sheet: 'Зміни',            key: 'id',    cols: ['id', 'email', 'city', 'date', 'startedAt', 'endedAt', 'pauses', 'distanceM', 'autoClosed', 'trackingGaps', 'lastPointAt', 'reminded', 'updatedAt'] },
     track:     { sheet: 'Трек',             key: 'key',   cols: ['key', 'shiftId', 'seq', 'points'] },
     stops:     { sheet: 'Зупинки',          key: 'id',    cols: ['id', 'shiftId', 'email', 'city', 'date', 'name', 'arrivedAt', 'leftAt', 'lat', 'lng', 'updatedAt'] },
-    files:     { sheet: 'Файли',            key: 'id',    cols: ['id', 'stopId', 'kind', 'name', 'mime', 'size', 'driveId', 'createdAt'] },
+    files:     { sheet: 'Файли',            key: 'id',    cols: ['id', 'stopId', 'kind', 'name', 'mime', 'size', 'driveId', 'createdAt', 'shiftId'] },
     daysOff:   { sheet: 'Вихідні',          key: 'key',   cols: ['key', 'email', 'date', 'reason', 'at'] },
     holidays:  { sheet: 'Неробочі періоди', key: 'id',    cols: ['id', 'from', 'to', 'title', 'cities', 'createdBy'] },
     overrides: { sheet: 'Ручні статуси',    key: 'key',   cols: ['key', 'email', 'date', 'status', 'by', 'at'] },
@@ -39,7 +39,7 @@ var AppCore = (function () {
     emailReminders: '0'
   };
 
-  var ROLES = ['ambassador', 'director', 'admin', 'superadmin'];
+  var ROLES = ['ambassador', 'marketer', 'director', 'admin', 'superadmin'];
   var DAY_STATUSES = ['worked', 'dayoff', 'holiday', 'missed'];
   var PAUSE_REASONS = ['alert', 'personal', 'tech', 'other'];
 
@@ -98,6 +98,9 @@ var AppCore = (function () {
 
   // ---------- users / roles ----------
   function isAdmin(u) { return u && (u.role === 'admin' || u.role === 'superadmin'); }
+  // директор і маркетолог бачать лише свої міста; редагує анкети тільки директор
+  function isViewer(u) { return u && (u.role === 'director' || u.role === 'marketer'); }
+  function canSee(ctx, u, t) { return isAdmin(u) || (isViewer(u) && ownAmbassador(ctx, u, t)); }
   function displayName(u) { return (u && (u.fullName || u.googleName || u.email)) || ''; }
   var SUPERS = []; // пошти з повними правами; перша в списку — головний адміністратор
   function publicUser(u) {
@@ -134,7 +137,7 @@ var AppCore = (function () {
   }
   function allowedCities(ctx, u) {
     if (isAdmin(u)) return cityList(ctx);
-    if (u.role === 'director') return J(u.cities, []);
+    if (isViewer(u)) return J(u.cities, []);
     return u.city ? [u.city] : [];
   }
   function assertCity(ctx, u, city) {
@@ -193,6 +196,7 @@ var AppCore = (function () {
     var stops = ctx.all('stops').filter(function (x) { return x.email === email && x.date === date; })
       .sort(function (a, b) { return ms(a.arrivedAt) - ms(b.arrivedAt); });
     var files = stops.length ? ctx.where('files', 'stopId', stops.map(function (x) { return x.id; })) : [];
+    if (shs.length) files = files.concat(ctx.where('files', 'shiftId', shs.map(function (x) { return x.id; })));
     var key = email + '|' + date, ov = ctx.get('overrides', key), off = ctx.get('daysOff', key), hol = holidayIn(cityHolidays(ctx, u.city, date, date), date);
     var nowMs = ctx.env.now().getTime(), worked = 0, paused = 0, dist = 0, gaps = 0, open = false, auto = false, end = 0;
     shs.forEach(function (x) {
@@ -360,7 +364,7 @@ var AppCore = (function () {
     if (cityList(ctx).indexOf(city) < 0) throw AppError('bad_request', 'city');
     // роль обирають лише під час реєстрації (або поки заявка директора ще не розглянута)
     var requested = u.requestedRole || '';
-    if (u.role === 'ambassador' && p.role && (needsProfile(u) || requested)) requested = p.role === 'director' ? 'director' : '';
+    if (u.role === 'ambassador' && p.role && (needsProfile(u) || requested)) requested = p.role === 'director' || p.role === 'marketer' ? p.role : '';
     if (u.role === 'ambassador' && !requested && !p.consent && !u.consentAt) throw AppError('bad_request', 'consent');
     var nu = JSON.parse(JSON.stringify(u));
     nu.requestedRole = requested;
@@ -472,34 +476,42 @@ var AppCore = (function () {
     return true;
   }
 
+  /** Фото й аудіо: до зупинки (stopId) або після завершення зміни (shiftId). */
   function uploadFile(ctx, p, u) {
     var id = clean(p.id, 64); if (!id) throw AppError('bad_request', 'id');
     if (ctx.get('files', id)) return { id: id, duplicate: true };
-    var st = ctx.get('stops', clean(p.stopId, 64));
-    if (!st) throw AppError('retry', 'stop not synced yet');
-    if (st.email !== u.email) throw AppError('forbidden');
+    var stopId = clean(p.stopId, 64), st = null, sh = null;
+    if (stopId) {
+      st = ctx.get('stops', stopId);
+      if (!st) throw AppError('retry', 'stop not synced yet');
+      if (st.email !== u.email) throw AppError('forbidden');
+    } else sh = ownShift(ctx, u, clean(p.shiftId, 64));
     var kind = p.kind === 'audio' ? 'audio' : 'photo';
     var mime = clean(p.mime, 80) || (kind === 'audio' ? 'audio/webm' : 'image/jpeg');
     if (!p.data) throw AppError('bad_request', 'data');
     var size = Math.round(String(p.data).length * 3 / 4);
     if (size > 40 * 1024 * 1024) throw AppError('too_large');
-    var t = ctx.env.hm(new Date(ms(st.arrivedAt) || Date.now())).replace(':', '-');
-    var base = (t + ' ' + st.name + ' ' + (kind === 'audio' ? 'аудіо' : 'фото') + ' ' + id.slice(0, 4)).replace(/[\\\/:*?"<>|]/g, '_');
+    var src = st || sh, label = st ? st.name : 'Кінець зміни';
+    var t = ctx.env.hm(new Date(ms(st ? st.arrivedAt : sh.endedAt) || ctx.env.now().getTime())).replace(':', '-');
+    var base = (t + ' ' + label + ' ' + (kind === 'audio' ? 'аудіо' : 'фото') + ' ' + id.slice(0, 4)).replace(/[\\\/:*?"<>|]/g, '_');
     var ext = clean(p.name, 120).split('.').pop();
     if (!ext || ext.length > 5) ext = kind === 'audio' ? (mime.indexOf('mp4') >= 0 ? 'm4a' : 'webm') : 'jpg';
     var fileName = base + '.' + ext;
-    var driveId = ctx.env.saveFile({ path: [st.city, st.date, displayName(u)], name: fileName, mime: mime, base64: p.data });
-    ctx.put('files', { id: id, stopId: st.id, kind: kind, name: fileName, mime: mime, size: size, driveId: driveId, createdAt: ctx.nowIso() });
-    journal(ctx, kind, u, { details: st.name + ' · ' + fileName, lat: st.lat, lng: st.lng });
-    updateReport(ctx, u.email, st.date);
+    var driveId = ctx.env.saveFile({ path: [src.city, src.date, displayName(u)], name: fileName, mime: mime, base64: p.data });
+    ctx.put('files', { id: id, stopId: st ? st.id : '', shiftId: sh ? sh.id : '', kind: kind, name: fileName, mime: mime, size: size, driveId: driveId, createdAt: ctx.nowIso() });
+    journal(ctx, kind, u, { details: label + ' · ' + fileName, lat: st ? st.lat : '', lng: st ? st.lng : '' });
+    updateReport(ctx, u.email, src.date);
     return { id: id };
   }
 
   function getFile(ctx, p, u) {
     var f = ctx.get('files', clean(p.id, 64)); if (!f) throw AppError('not_found');
-    var st = ctx.get('stops', f.stopId); if (!st) throw AppError('not_found');
-    if (u.role === 'ambassador') { if (st.email !== u.email) throw AppError('forbidden'); }
-    else assertCity(ctx, u, st.city);
+    var src = f.stopId ? ctx.get('stops', f.stopId) : ctx.get('shifts', f.shiftId); if (!src) throw AppError('not_found');
+    if (src.email !== u.email) {
+      if (u.role === 'ambassador') throw AppError('forbidden');
+      var owner = ctx.get('users', src.email);
+      if (!(owner && canSee(ctx, u, owner))) assertCity(ctx, u, src.city);
+    }
     var data = ctx.env.readFile(f.driveId);
     if (!data) throw AppError('not_found');
     return { id: f.id, mime: f.mime, name: f.name, base64: data };
@@ -621,15 +633,90 @@ var AppCore = (function () {
     };
   }
 
+  function fileView(f) { return { id: f.id, kind: f.kind, name: f.name, mime: f.mime, size: +f.size || 0 }; }
+
+  /** Людина, чию картку дозволено відкрити цьому керівнику. */
+  function personFor(ctx, u, email) {
+    var t = ctx.get('users', cleanEmail(email)); if (!t) throw AppError('not_found');
+    if (!canSee(ctx, u, t)) throw AppError('forbidden');
+    return t;
+  }
+
+  /** Лічильники фото й аудіо: ключ — id зупинки або зміни. */
+  function mediaCounts(ctx) {
+    var m = {};
+    ctx.all('files').forEach(function (f) {
+      var k = f.stopId || f.shiftId; if (!m[k]) m[k] = { photo: 0, audio: 0 };
+      m[k][f.kind === 'audio' ? 'audio' : 'photo']++;
+    });
+    return m;
+  }
+
+  /** Рядок дня для картки й статистики: статус, час, зупинки, файли. */
+  function dayRow(ctx, ix, media, u, date) {
+    var r = statusOf(ctx, ix, u, date), k = u.email + '|' + date;
+    var shs = (ix.shifts[k] || []).slice().sort(function (a, b) { return ms(a.startedAt) - ms(b.startedAt); });
+    var open = shs.some(function (x) { return !x.endedAt; });
+    r.date = date;
+    r.startedAt = shs.length ? shs[0].startedAt : '';
+    r.endedAt = shs.length && !open ? shs[shs.length - 1].endedAt : '';
+    r.photos = 0; r.audio = 0;
+    shs.concat(ix.stops[k] || []).forEach(function (x) { var c = media[x.id]; if (c) { r.photos += c.photo; r.audio += c.audio; } });
+    return r;
+  }
+
+  var SUM_KEYS = ['workedMs', 'stops', 'distanceM', 'photos', 'audio'];
+  function emptyTotals() { return { worked: 0, missed: 0, off: 0, workedMs: 0, stops: 0, distanceM: 0, photos: 0, audio: 0 }; }
+  function addDay(total, r) {
+    if (r.status === 'worked' || r.status === 'active') total.worked++;
+    else if (r.status === 'missed') total.missed++;
+    else if (r.status === 'dayoff' || r.status === 'holiday') total.off++;
+    SUM_KEYS.forEach(function (k) { total[k] += r[k]; });
+  }
+
+  /** Картка амбасадора: анкета, дні за період і підсумки. */
+  function person(ctx, p, u) {
+    var t = personFor(ctx, u, p.email), rg = rangeArgs(ctx, p);
+    var ix = buildIndex(ctx, null, rg.from, rg.to, t.email); ix.holidays = cityHolidays(ctx, t.city, rg.from, rg.to);
+    var media = mediaCounts(ctx), days = [], totals = emptyTotals();
+    for (var d = rg.to; d >= rg.from; d = addDays(d, -1)) {
+      var r = dayRow(ctx, ix, media, t, d);
+      addDay(totals, r); days.push(r);
+    }
+    return { person: publicUser(t), canEdit: isAdmin(u) || u.role === 'director', from: rg.from, to: rg.to, days: days, totals: totals };
+  }
+
+  /** Статистика одного міста за період: підсумки, по людях і по днях. */
+  function cityStats(ctx, p, u) {
+    if (u.role === 'ambassador') throw AppError('forbidden');
+    var rg = rangeArgs(ctx, p), city = clean(p.city, 80); assertCity(ctx, u, city);
+    var ix = buildIndex(ctx, city, rg.from, rg.to, null), people = cityPeople(ctx, city, ix), media = mediaCounts(ctx);
+    var rows = people.map(function (pu) { var t = emptyTotals(); t.email = pu.email; t.name = displayName(pu); return t; });
+    var totals = emptyTotals(), days = [], today = ctx.today();
+    for (var d = rg.from; d <= rg.to && d <= today; d = addDays(d, 1)) {
+      var day = { date: d, people: 0, workedMs: 0, stops: 0 };
+      people.forEach(function (pu, i) {
+        var r = dayRow(ctx, ix, media, pu, d);
+        addDay(rows[i], r); addDay(totals, r);
+        if (r.status === 'worked' || r.status === 'active') day.people++;
+        day.workedMs += r.workedMs; day.stops += r.stops;
+      });
+      days.push(day);
+    }
+    return { city: city, from: rg.from, to: rg.to, totals: totals, people: rows, days: days };
+  }
+
   function day(ctx, p, u) {
     if (!isYmd(p.date)) throw AppError('bad_request', 'date');
     var date = p.date, city, people, ix;
     if (u.role === 'ambassador') {
       city = u.city; ix = buildIndex(ctx, null, date, date, u.email); people = [u];
+    } else if (p.email) {
+      var target = personFor(ctx, u, p.email);
+      city = target.city; ix = buildIndex(ctx, null, date, date, target.email); ix.holidays = cityHolidays(ctx, city, date, date); people = [target];
     } else {
       city = clean(p.city, 80); assertCity(ctx, u, city);
       ix = buildIndex(ctx, city, date, date, null); people = cityPeople(ctx, city, ix);
-      if (p.email) people = people.filter(function (x) { return x.email === p.email; });
     }
     var nowMs = ctx.env.now().getTime();
     var shiftIds = [];
@@ -638,6 +725,7 @@ var AppCore = (function () {
     var stopIds = [];
     people.forEach(function (pu) { (ix.stops[pu.email + '|' + date] || []).forEach(function (s) { stopIds.push(s.id); }); });
     var fileRows = stopIds.length ? ctx.where('files', 'stopId', stopIds) : [];
+    var endRows = shiftIds.length ? ctx.where('files', 'shiftId', shiftIds) : [];
     var hol = holidayIn(ix.holidays, date);
     return {
       city: city, date: date, holiday: hol ? hol.title : '', canEdit: isAdmin(u),
@@ -651,7 +739,7 @@ var AppCore = (function () {
         var stops = (ix.stops[k] || []).slice().sort(function (a, b) { return ms(a.arrivedAt) - ms(b.arrivedAt); }).map(function (s) {
           return {
             id: s.id, name: s.name, arrivedAt: s.arrivedAt, leftAt: s.leftAt, lat: s.lat === '' ? null : +s.lat, lng: s.lng === '' ? null : +s.lng,
-            files: fileRows.filter(function (f) { return f.stopId === s.id; }).map(function (f) { return { id: f.id, kind: f.kind, name: f.name, mime: f.mime, size: +f.size || 0 }; })
+            files: fileRows.filter(function (f) { return f.stopId === s.id; }).map(fileView)
           };
         });
         var st = statusOf(ctx, ix, pu, date);
@@ -660,6 +748,7 @@ var AppCore = (function () {
         st.shifts = shs.map(function (s) { return shiftView(s, nowMs); });
         st.track = track;
         st.stopList = stops;
+        st.shiftFiles = endRows.filter(function (f) { return ids.indexOf(f.shiftId) >= 0; }).map(fileView);
         return st;
       })
     };
@@ -725,18 +814,18 @@ var AppCore = (function () {
 
   // ---------- admin ----------
   function directorRequests(ctx) {
-    return ctx.all('users').filter(function (x) { return x.requestedRole === 'director' && truthy(x.active) && !needsProfile(x); });
+    return ctx.all('users').filter(function (x) { return !!x.requestedRole && truthy(x.active) && !needsProfile(x); });
   }
 
   /** Адміністратор підтверджує або відхиляє заявку на роль директора. */
   function decideDirector(ctx, p, u) {
     var email = clean(p.email, 120).toLowerCase(), ex = ctx.get('users', email);
-    if (!ex || ex.requestedRole !== 'director') throw AppError('not_found');
+    if (!ex || (ex.requestedRole !== 'director' && ex.requestedRole !== 'marketer')) throw AppError('not_found');
     var nu = JSON.parse(JSON.stringify(ex));
     nu.requestedRole = '';
-    if (p.approve) { nu.role = 'director'; nu.cities = ex.city ? [ex.city] : []; }
+    if (p.approve) { nu.role = ex.requestedRole; nu.cities = ex.city ? [ex.city] : []; }
     ctx.put('users', nu);
-    journal(ctx, 'userSaved', u, { details: email + (p.approve ? ', роль директора підтверджено' : ', заявку директора відхилено') });
+    journal(ctx, 'userSaved', u, { details: email + (p.approve ? ', роль підтверджено: ' : ', заявку відхилено: ') + ex.requestedRole });
     return publicUser(nu);
   }
 
@@ -745,9 +834,9 @@ var AppCore = (function () {
   }
 
   function listUsers(ctx, p, u) {
-    if (u.role !== 'director' && !isAdmin(u)) throw AppError('forbidden');
+    if (!isViewer(u) && !isAdmin(u)) throw AppError('forbidden');
     var rows = ctx.all('users');
-    if (u.role === 'director') rows = rows.filter(function (x) { return ownAmbassador(ctx, u, x); });
+    if (isViewer(u)) rows = rows.filter(function (x) { return ownAmbassador(ctx, u, x); });
     return rows.map(publicUser).sort(function (a, b) {
       return ROLES.indexOf(b.role) - ROLES.indexOf(a.role) || String(a.city).localeCompare(String(b.city)) || a.name.localeCompare(b.name);
     });
@@ -918,6 +1007,8 @@ var AppCore = (function () {
     feed:         { fn: feed },
     day:          { fn: day },
     overview:     { fn: overview },
+    cityStats:    { fn: cityStats },
+    person:       { fn: person },
     getFile:      { fn: getFile },
     listHolidays: { fn: listHolidays },
     listUsers:    { fn: listUsers },
@@ -930,7 +1021,7 @@ var AppCore = (function () {
     saveSettings: { admin: true, fn: saveSettings },
     listLogins:   { admin: true, fn: listLogins }
   };
-  var READ_ONLY = ['bootstrap', 'feed', 'day', 'overview', 'getFile', 'listHolidays', 'listUsers', 'getSettings', 'listLogins'];
+  var READ_ONLY = ['bootstrap', 'feed', 'day', 'overview', 'cityStats', 'person', 'getFile', 'listHolidays', 'listUsers', 'getSettings', 'listLogins'];
 
   function handleRequest(req, env) {
     try {

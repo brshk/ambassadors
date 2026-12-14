@@ -150,6 +150,7 @@ async function startShift() {
   if (pos) shift.startPos = { lat: lastFix.lat, lng: lastFix.lng };
   saveShift(shift);
   await queueShift();
+  flushTrack();
   startWatch();
   draw();
   if (roughFix()) modal({ title: t('roughGpsTitle'), body: `<p>${esc(t('roughGps'))}</p>`, actions: [{ label: t('close') }] });
@@ -188,7 +189,8 @@ async function endShift(silent = false, serverClosed = null) {
   shift = null; saveShift(null);
   if (!silent) toast(t('shiftEnded', { time: hm(new Date()) }));
   state.boot.todayStatus = { ...(state.boot.todayStatus || {}), status: 'worked' };
-  location.hash = '#/';
+  if (silent) location.hash = '#/';
+  else openReport();
   draw();
 }
 
@@ -261,13 +263,16 @@ function coordsText(s) { return s.lat != null ? `${(+s.lat).toFixed(5)}, ${(+s.l
 
 function renderStopForm() {
   if (!stopDraft) { location.hash = '#/'; return; }
-  const s = stopDraft;
-  rootEl.innerHTML = `${header()}
-  <main class="screen">
+  const s = stopDraft, final = !!s.final;
+  const head = final ? `
+    <h1>${esc(t('reportTitle'))}</h1>
+    <p class="muted small">${esc(t('reportLead'))}</p>` : `
     <div class="row between"><button class="btn soft small" id="stop-back">${icon('back')} ${esc(t('back'))}</button><span class="timer-mini" id="timer-mini"></span></div>
     <h1>${esc(t('stopTitle'))}</h1>
     <p class="muted small">${esc(t('arrivedAt'))}: ${hm(s.arrivedAt)} · <span id="stop-coords">${coordsText(s)}</span></p>
-    <div class="field"><label for="sn">${esc(t('stopName'))} *</label><input id="sn" maxlength="150" placeholder="${esc(t('stopNamePh'))}" value="${esc(s.name)}" autocomplete="off"></div>
+    <div class="field"><label for="sn">${esc(t('stopName'))} *</label><input id="sn" maxlength="150" placeholder="${esc(t('stopNamePh'))}" value="${esc(s.name)}" autocomplete="off"></div>`;
+  rootEl.innerHTML = `${header()}
+  <main class="screen">${head}
     <section class="card">
       <h3>${icon('camera')} ${esc(t('photos'))}</h3>
       <div class="thumbs" id="thumbs"></div>
@@ -281,12 +286,14 @@ function renderStopForm() {
       <div id="audio-box"></div>
     </section>
     <p class="muted small">${esc(t('optionalNote'))}</p>
-    <button class="btn primary big" id="stop-save">${icon('check')} ${esc(t('saveStop'))}</button>
+    <button class="btn primary big" id="stop-save">${icon('check')} ${esc(t(final ? 'save' : 'saveStop'))}</button>
+    ${final ? `<button class="btn ghost wide" id="report-skip">${esc(t('reportSkip'))}</button>` : ''}
   </main>`;
   bindHeader(rerender);
   renderThumbs(); renderAudioBox();
-  $('#sn').addEventListener('input', e => { s.name = e.target.value; });
-  $('#stop-back').addEventListener('click', () => { cleanupRecorder(); stopDraft = null; location.hash = '#/'; });
+  $('#sn')?.addEventListener('input', e => { s.name = e.target.value; });
+  $('#report-skip')?.addEventListener('click', () => { cleanupRecorder(); stopDraft = null; location.hash = '#/'; });
+  $('#stop-back')?.addEventListener('click', () => { cleanupRecorder(); stopDraft = null; location.hash = '#/'; });
   const onPhotos = async e => {
     for (const f of Array.from(e.target.files || [])) {
       const blob = await compressImage(f);
@@ -296,8 +303,8 @@ function renderStopForm() {
   };
   $('#ph-cam').addEventListener('change', onPhotos);
   $('#ph-gal').addEventListener('change', onPhotos);
-  $('#stop-save').addEventListener('click', saveStop);
-  tickTimer();
+  $('#stop-save').addEventListener('click', final ? saveReport : saveStop);
+  if (!final) tickTimer();
 }
 
 function renderThumbs() {
@@ -377,12 +384,43 @@ async function saveStop() {
   saveShift(shift);
   flushTrack();
   await queueStop(rec);
-  for (const p of s.photos) await enqueue({ action: 'uploadFile', ref: rec.id, blob: p.blob, payload: { id: p.id, stopId: rec.id, kind: 'photo', name: p.name, mime: 'image/jpeg' } });
-  if (s.audio) await enqueue({ action: 'uploadFile', ref: rec.id, blob: s.audio.blob, payload: { id: s.audio.id, stopId: rec.id, kind: 'audio', name: s.audio.name, mime: s.audio.mime } });
+  await queueMedia(s, rec.id, { stopId: rec.id });
   stopDraft = null;
   location.hash = '#/';
   toast(t('stopSaved'));
   if (await confirmDialog(t('endAfterStop'), t('endAfterStopText'), t('endShift'), t('continueWork'), 'danger')) endShift();
+}
+
+// ---------- фото й аудіо після зміни ----------
+const lastShift = () => { try { const x = JSON.parse(localStorage.getItem('last_' + key()) || 'null'); return x && x.date === ymd() ? x : null; } catch (e) { return null; } };
+
+function openReport() {
+  const last = lastShift();
+  if (!last?.id) { location.hash = '#/'; return; }
+  cleanupRecorder();
+  stopDraft = { final: true, shiftId: last.id, photos: [], audio: null };
+  location.hash = '#/report';
+}
+
+async function saveReport() {
+  const s = stopDraft;
+  if (recorder) { recorder.stop(); await new Promise(r => setTimeout(r, 300)); }
+  if (!s.photos.length && !s.audio) return toast(t('reportEmpty'), 'bad');
+  stopDraft = null;
+  await queueMedia(s, s.shiftId, { shiftId: s.shiftId });
+  const last = lastShift();
+  if (last && last.id === s.shiftId) {
+    last.media = { photos: (last.media?.photos || 0) + s.photos.length, audio: (last.media?.audio || 0) + (s.audio ? 1 : 0) };
+    localStorage.setItem('last_' + key(), JSON.stringify(last));
+  }
+  location.hash = '#/';
+  toast(t('reportSaved'));
+}
+
+/** Ставить фото й аудіо в чергу вивантаження; owner — {stopId} або {shiftId}. */
+async function queueMedia(s, ref, owner) {
+  for (const p of s.photos) await enqueue({ action: 'uploadFile', ref, blob: p.blob, payload: { id: p.id, ...owner, kind: 'photo', name: p.name, mime: 'image/jpeg' } });
+  if (s.audio) await enqueue({ action: 'uploadFile', ref, blob: s.audio.blob, payload: { id: s.audio.id, ...owner, kind: 'audio', name: s.audio.name, mime: s.audio.mime } });
 }
 
 // ---------- головний екран ----------
@@ -519,6 +557,8 @@ function renderHome() {
         ? `<button class="btn glass" id="dayoff-cancel">${esc(t('dayOffCancel'))}</button>`
         : `<button class="btn glass" id="dayoff">${icon('moon')} ${esc(t('dayOffBtn'))}</button>`) : ''}
     </section>
+    ${last?.id ? `<button class="btn soft big" id="report">${icon('camera')} ${esc(t('reportBtn'))}</button>
+      ${last.media ? `<p class="muted small center-text">${esc(t('reportDone', { p: last.media.photos, a: last.media.audio }))}</p>` : ''}` : ''}
     ${geoCard()}
     ${last?.stops?.length ? `<h2>${esc(t('stopsToday'))}</h2><ul class="stops" id="stops-list"></ul>` : ''}`;
   }
@@ -528,6 +568,7 @@ function renderHome() {
   bindNav();
   bindGeoCard();
   $('#start')?.addEventListener('click', startShift);
+  $('#report')?.addEventListener('click', openReport);
   $('#dayoff')?.addEventListener('click', askDayOff);
   $('#dayoff-cancel')?.addEventListener('click', cancelDayOff);
   $('#add-stop')?.addEventListener('click', openStop);
@@ -568,9 +609,10 @@ let unsub = null;
 function draw() {
   if (!pocketInfo()) closePocket();
   const h = location.hash;
-  if (h === '#/stop' && shift) return renderStopForm();
+  if (h === '#/stop' && shift && stopDraft && !stopDraft.final) return renderStopForm();
+  if (h === '#/report' && !shift && stopDraft?.final) return renderStopForm();
   if (h === '#/history') return renderHistory();
-  if (h === '#/stop') location.hash = '#/';
+  if (h === '#/stop' || h === '#/report') location.hash = '#/';
   renderHome();
 }
 

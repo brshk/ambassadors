@@ -7,6 +7,7 @@ export const DEMO_USERS = {
   amb2: { email: 'dmytro.sydorenko@gmail.com', name: 'Dmytro Sydorenko', hd: '' },
   newbie: { email: 'new.ambassador@gmail.com', name: 'Iryna M.', hd: '' },
   director: { email: 'director.kr@company.ua', name: 'Мельник Андрій Олегович', hd: 'company.ua' },
+  marketer: { email: 'marketing@company.ua', name: 'Бондар Ірина Петрівна', hd: 'company.ua' },
   admin: { email: 'admin@company.ua', name: 'Адміністратор Демо', hd: 'company.ua' }
 };
 
@@ -69,6 +70,7 @@ export function seedDemo() {
   if (!demoEnv().store.all('settings').some(s => s.key === 'corporateDomains')) put('settings', { key: 'corporateDomains', value: 'company.ua' });
   ensureUser(DEMO_USERS.admin, { role: 'superadmin', fullName: 'Демо Адміністратор Тестович', city: 'Кривий Ріг', phone: '+380670000001' });
   ensureUser(DEMO_USERS.director, { role: 'director', cities: ['Кривий Ріг'], city: 'Кривий Ріг', phone: '+380670000002' });
+  ensureUser(DEMO_USERS.marketer, { role: 'marketer', cities: ['Кривий Ріг'], city: 'Кривий Ріг', phone: '+380670000005' });
   ensureUser(DEMO_USERS.amb, { role: 'ambassador', city: 'Кривий Ріг', phone: '+380670000003' });
   ensureUser(DEMO_USERS.amb2, { role: 'ambassador', city: 'Кривий Ріг', fullName: 'Сидоренко Дмитро Васильович', phone: '+380670000004' });
   if (demoEnv().store.all('shifts').length) return;

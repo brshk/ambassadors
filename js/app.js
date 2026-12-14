@@ -113,6 +113,7 @@ function renderLogin(msg = '') {
           <button class="btn soft" data-demo="amb2">${esc(t('demoAmb2'))}</button>
           <button class="btn soft" data-demo="newbie">${esc(t('demoNew'))}</button>
           <button class="btn soft" data-demo="director">${esc(t('demoDirector'))}</button>
+          <button class="btn soft" data-demo="marketer">${esc(t('demoMarketer'))}</button>
           <button class="btn soft" data-demo="admin">${esc(t('demoAdmin'))}</button>
         </div>` : ''}
     </section>
@@ -245,7 +246,8 @@ function renderProfile(err = '', draft = null) {
   // роль обирають під час реєстрації або поки заявка директора чекає на розгляд
   const pickRole = amb && (b.needsProfile || !!u.requestedRole);
   const v = draft || u;
-  const wanted = v.role === 'director' || (!draft && u.requestedRole === 'director') ? 'director' : 'ambassador';
+  const asked = v.role && v.role !== 'ambassador' ? v.role : !draft ? u.requestedRole : '';
+  const wanted = asked === 'director' || asked === 'marketer' ? asked : 'ambassador';
   const input = (name, extra = '', required = true) => `<div class="field"><label for="f-${name}">${esc(t(name))}${required ? ' *' : ` <span class="muted">${esc(t('optional'))}</span>`}</label>
     <input id="f-${name}" name="${name}" ${required ? 'required' : ''} value="${esc(v[name] || '')}" ${extra}></div>`;
   root().innerHTML = `
@@ -269,6 +271,7 @@ function renderProfile(err = '', draft = null) {
       ${pickRole ? `<fieldset class="field role-pick"><legend>${esc(t('role'))} *</legend>
         <label class="check"><input type="radio" name="role" value="ambassador" ${wanted === 'ambassador' ? 'checked' : ''}> ${esc(t('role_ambassador'))}</label>
         <label class="check"><input type="radio" name="role" value="director" ${wanted === 'director' ? 'checked' : ''}> ${esc(t('role_director'))}</label>
+        <label class="check"><input type="radio" name="role" value="marketer" ${wanted === 'marketer' ? 'checked' : ''}> ${esc(t('role_marketer'))}</label>
         <p class="small muted" id="role-note">${esc(t('directorNote'))}</p>
       </fieldset>` : ''}
       ${amb ? `<div class="consent">
@@ -282,9 +285,9 @@ function renderProfile(err = '', draft = null) {
   </main>`;
   bindLang(root(), () => renderProfile(err, draft));
   const form = $('#pf');
-  const isDirector = () => pickRole && new FormData(form).get('role') === 'director';
+  const isStaff = () => pickRole && new FormData(form).get('role') !== 'ambassador';
   const syncRole = () => {   // директору згода на геолокацію не потрібна
-    const dir = isDirector(), box = form.querySelector('.consent');
+    const dir = isStaff(), box = form.querySelector('.consent');
     if (box) { box.hidden = dir; box.querySelector('input').required = !dir && !u.consent; }
     const note = $('#role-note'); if (note) note.hidden = !dir;
   };
@@ -298,7 +301,7 @@ function renderProfile(err = '', draft = null) {
     const data = { lastName: f.get('lastName'), firstName: f.get('firstName'), middleName: f.get('middleName'), phone: f.get('phone'), city: f.get('city') };
     if (pickRole) data.role = f.get('role');
     try {
-      const r = await call('saveProfile', { ...data, consent: amb && !isDirector() ? (u.consent || !!f.get('consent')) : false, lang: getLang() });
+      const r = await call('saveProfile', { ...data, consent: amb && !isStaff() ? (u.consent || !!f.get('consent')) : false, lang: getLang() });
       state.boot.user = r.user; state.boot.needsProfile = r.needsProfile;
       if (amb && !r.user.requestedRole && !localStorage.getItem('setupSeen')) return renderSetup();
       boot();
@@ -317,7 +320,7 @@ function renderPending() {
   <main class="screen">
     <div class="row between brand">${LOGO}${langSwitch()}</div>
     <h1>${esc(t('pendingTitle'))}</h1>
-    <p class="muted">${esc(t('pendingText', { city: u.city }))}</p>
+    <p class="muted">${esc(t('pendingText', { city: u.city, role: t('role_' + u.requestedRole).toLowerCase() }))}</p>
     <p class="muted small">${esc(u.email)}</p>
     <div class="stack">
       <button class="btn primary big" id="pend-check">${esc(t('pendingCheck'))}</button>
@@ -372,7 +375,7 @@ export async function boot() {
   }
   if (state.boot.user.lang && state.boot.user.lang !== getLang()) setLang(state.boot.user.lang);
   // не перемальовуємо форму зупинки, поки людина її заповнює
-  if (location.hash !== '#/stop' || !saved) route();
+  if (!['#/stop', '#/report'].includes(location.hash) || !saved) route();
   kick();
 }
 
