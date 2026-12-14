@@ -7,7 +7,26 @@ export const DEMO = !CFG.API_URL;
 
 let token = localStorage.getItem('token') || '';
 export function getToken() { return token; }
-export function setToken(v) { token = v || ''; if (v) localStorage.setItem('token', v); else localStorage.removeItem('token'); }
+// Остання відповідь на перегляд: екран малюється одразу з неї, а свіжі дані підтягуються слідом.
+const KEEP = ['overview', 'feed', 'day', 'cityStats', 'person', 'listUsers', 'listHolidays', 'listLogins'];
+const READS = [...KEEP, 'bootstrap', 'getFile', 'getSettings', 'clientEvent', 'setLang'];
+const SEEN = 'seen';
+const readSeen = () => { try { return JSON.parse(localStorage.getItem(SEEN) || '[]'); } catch (e) { return []; } };
+const seenKey = (action, payload) => action + JSON.stringify(payload);
+function forget() { localStorage.removeItem(SEEN); }
+function remember(action, payload, data) {
+  const k = seenKey(action, payload), list = [[k, data], ...readSeen().filter(x => x[0] !== k)].slice(0, 15);
+  while (list.length) {
+    try { localStorage.setItem(SEEN, JSON.stringify(list)); return; } catch (e) { list.pop(); } // мало місця: лишаємо новіші
+  }
+  forget();
+}
+export function peek(action, payload = {}) {
+  const hit = readSeen().find(x => x[0] === seenKey(action, payload));
+  return hit ? hit[1] : null;
+}
+
+export function setToken(v) { if ((v || '') !== token) forget(); token = v || ''; if (v) localStorage.setItem('token', v); else localStorage.removeItem('token'); }
 
 let onAuthLost = null;
 export function setAuthLostHandler(fn) { onAuthLost = fn; }
@@ -38,6 +57,8 @@ export async function call(action, payload = {}) {
     if ((res.error === 'auth' || res.error === 'inactive') && action !== 'login' && action !== 'loginCode' && onAuthLost) onAuthLost(res.error);
     throw mkErr(res.error, res.message);
   }
+  if (KEEP.includes(action)) remember(action, payload, res.data);
+  else if (!READS.includes(action)) forget(); // щось змінили: старі копії вже неправдиві
   return res.data;
 }
 

@@ -393,7 +393,7 @@ function renderSetup() {
 export async function boot() {
   if (OLD_ADDRESS && !(await hasUnsent())) return renderMoved();
   if (!getToken()) return renderLogin();
-  // амбасадору спершу показуємо збережене на телефоні, свіже з сервера підтягуємо потім
+  // спершу показуємо збережене на пристрої, свіже з сервера підтягуємо потім
   const saved = !state.boot && savedBoot();
   if (saved) {
     state.boot = saved; state.boot.offline = true;
@@ -414,18 +414,22 @@ export async function boot() {
   }
   if (state.boot.user.lang && state.boot.user.lang !== getLang()) setLang(state.boot.user.lang);
   // не перемальовуємо форму зупинки, поки людина її заповнює
-  if (!['#/stop', '#/report'].includes(location.hash) || !saved) route();
+  // панель керівника вже намальована й оновлюється сама: вдруге не перемальовуємо, якщо права ті самі
+  const same = saved && saved.user.role !== 'ambassador' && shape(saved) === shape(state.boot);
+  if (!same && (!['#/stop', '#/report'].includes(location.hash) || !saved)) route();
   kick();
 }
 
 function savedBoot() {
   try {
     const b = JSON.parse(localStorage.getItem('boot') || 'null');
-    if (b?.user?.role !== 'ambassador' || b.needsProfile || b.user.requestedRole) return null;
+    if (!b?.user || b.needsProfile || b.user.requestedRole) return null;
     if (b.today !== ymd()) delete b.todayStatus; // вчорашній статус сьогодні не показуємо
     return b;
   } catch (e) { return null; }
 }
+
+const shape = b => JSON.stringify([b.user.role, b.user.cities, b.user.city, b.user.name, b.allowedCities, b.settings?.cities, !!b.needsProfile, b.user.requestedRole]);
 
 export function route() {
   const b = state.boot; if (!b) return;

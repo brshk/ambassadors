@@ -1,6 +1,6 @@
 // Екрани амбасадора: зміна, пауза, зупинки, вихідний, історія.
 import { t } from './i18n.js';
-import { call } from './api.js';
+import { call, peek } from './api.js';
 import { enqueue, stats, onQueueChange, setShiftResultHandler } from './queue.js';
 import { $, $$, esc, uuid, ymd, hm, fmtDur, fmtDist, fmtDate, haversine, toast, modal, confirmDialog, errText, compressImage, statusChip, flagChips, weekday, addDays } from './util.js';
 import { header, bindHeader, openMenu, state, rerender } from './app.js';
@@ -633,15 +633,21 @@ async function renderHistory() {
     <div id="hist"><div class="spinner"></div></div></main>${bottomNav('history')}`;
   bindHeader(rerender);
   bindNav();
-  try {
-    const r = await call('feed', { from: addDays(ymd(), -30), to: ymd() });
-    $('#hist').innerHTML = `<ul class="day-list">${r.days.map(d => {
+  const box = $('#hist'), range = { from: addDays(ymd(), -30), to: ymd() };
+  const paint = r => {
+    box.innerHTML = `<ul class="day-list">${r.days.map(d => {
       const p = d.people[0];
       return `<li class="day-card"><div class="day-date">${esc(fmtDate(d.date))}${d.holiday ? ` <span class="muted small">· ${esc(d.holiday)}</span>` : ''}</div>
         <div class="row wrap gap">${statusChip(p.status)}${flagChips(p.flags)}</div>
         ${p.workedMs ? `<div class="muted small metrics">${icon('clock')} ${fmtDur(p.workedMs)} ${icon('school')} ${p.stops} ${icon('route')} ${fmtDist(p.distanceM)}</div>` : ''}</li>`;
     }).join('')}</ul>`;
-  } catch (e) { $('#hist').innerHTML = `<div class="alert bad">${esc(errText(e))}</div>`; }
+  };
+  const old = peek('feed', range);
+  if (old) paint(old);
+  try {
+    const r = await call('feed', range);
+    if (box.isConnected) paint(r);
+  } catch (e) { if (!old) box.innerHTML = `<div class="alert bad">${esc(errText(e))}</div>`; }
 }
 
 // ---------- вхідна точка ----------
