@@ -11,7 +11,8 @@ let rootEl = null, boot = null;
 const isAdmin = () => ['admin', 'superadmin'].includes(boot.user.role);
 const isDirector = () => boot.user.role === 'director';
 const isViewer = () => ['director', 'marketer'].includes(boot.user.role);
-const canEditPeople = () => isAdmin() || isDirector();
+// нових людей додають і запрошують адміністратори та директор; маркетолог лише редагує
+const canAdd = () => isAdmin() || isDirector();
 const personHref = email => '#/amb/' + encodeURIComponent(email);
 const COLORS = ['#2563eb', '#db2777', '#16a34a', '#ea580c', '#7c3aed', '#0891b2'];
 
@@ -270,7 +271,7 @@ function personBlock(p, i, r) {
         ${filesHtml(s.files)}
       </li>`).join('')}</ol>` : ''}
     ${p.shiftFiles?.length ? `<h3>${esc(t('endMedia'))}</h3>${filesHtml(p.shiftFiles)}` : ''}
-    ${r.canEdit ? `<div class="field inline"><label>${esc(t('changeStatus'))}</label>
+    ${p.canEdit ? `<div class="field inline"><label>${esc(t('changeStatus'))}</label>
       <select data-status-for="${esc(p.email)}">${opts.map(o => `<option value="${o}" ${(p.flags.includes('manual') ? p.status : '') === o ? 'selected' : ''}>${o ? esc(t('st_' + o)) : esc(t('autoStatus'))}</option>`).join('')}</select></div>` : ''}
   </section>`;
 }
@@ -332,7 +333,7 @@ async function drawMap(r) {
 
 // ---------- користувачі ----------
 async function renderUsers() {
-  rootEl.innerHTML = shell(`<div class="row between"><h1>${esc(t(isViewer() ? 'ambassadors' : 'users'))}</h1>${canEditPeople() ? `<button class="btn primary small" id="add-user">${icon('plus')} ${esc(t(isDirector() ? 'addAmbassador' : 'addUser'))}</button>` : ''}</div><div id="users"><div class="spinner"></div></div>`, 'users');
+  rootEl.innerHTML = shell(`<div class="row between"><h1>${esc(t(isViewer() ? 'ambassadors' : 'users'))}</h1>${canAdd() ? `<button class="btn primary small" id="add-user">${icon('plus')} ${esc(t(isDirector() ? 'addAmbassador' : 'addUser'))}</button>` : ''}</div><div id="users"><div class="spinner"></div></div>`, 'users');
   bindShell();
   $('#add-user')?.addEventListener('click', () => editUser(null, renderUsers));
   const box = $('#users');
@@ -370,13 +371,12 @@ async function renderUsers() {
 }
 
 function editUser(u, done) {
-  const isNew = !u, dir = isDirector();
+  const isNew = !u, dir = isViewer();
   u = u || { email: '', fullName: '', city: '', role: 'ambassador', cities: [], active: true };
   const cities = dir ? boot.allowedCities || [] : boot.settings.cities;
-  // адміністраторів призначає тільки головний адміністратор; директор веде лише амбасадорів
-  const roles = dir ? ['ambassador'] : u.role === 'superadmin' ? ['superadmin'] : boot.user.role === 'superadmin' ? ['ambassador', 'marketer', 'director', 'admin']
-    : u.role === 'admin' ? ['admin'] : ['ambassador', 'marketer', 'director'];
-  const canMove = !isNew && boot.user.role === 'superadmin' && u.role !== 'superadmin';
+  // директор і маркетолог ведуть лише амбасадорів; роль головного адміністратора не міняється
+  const roles = dir ? ['ambassador'] : u.role === 'superadmin' ? ['superadmin'] : ['ambassador', 'marketer', 'director', 'admin'];
+  const canMove = !isNew && isAdmin() && u.role !== 'superadmin' && u.email !== boot.user.email;
   // у записів, доданих лише з повним ім'ям, розкладаємо його по полях
   const parts = String(u.fullName || '').split(' ');
   const val = { lastName: u.lastName || parts[0] || '', firstName: u.firstName || parts[1] || '', middleName: u.middleName || parts.slice(2).join(' '), phone: u.phone || '' };
@@ -412,11 +412,41 @@ function editUser(u, done) {
     try {
       await call('saveUser', data);
       m.close(); toast(t('userSaved')); done(data.newEmail || data.email);
+      if (isNew && data.active && canAdd()) inviteModal({ email: data.email, fullName: [data.lastName, data.firstName].filter(Boolean).join(' ') });
     } catch (e) {
       const field = 'err_' + e.message;
       toast(e.code === 'bad_request' && t(field) !== field ? t(field) : errText(e), 'bad');
     }
   }
+}
+
+// ---------- запрошення ----------
+function inviteModal(u) {
+  const url = location.origin + location.pathname;
+  // у посилання для Telegram повну пошту не кладемо
+  const masked = u.email.replace(/^(.{1,3})[^@]*/, '$1***');
+  const share = `https://t.me/share/url?url=${encodeURIComponent(url)}&text=${encodeURIComponent(t('inviteShare', { email: masked }))}`;
+  const m = modal({
+    title: t('inviteTitle'),
+    body: `<p><b>${esc(u.fullName || u.email)}</b><br><span class="muted small">${esc(u.email)}</span></p>
+      <div class="invite-actions">
+        <button class="btn primary" id="inv-mail">${esc(t('inviteMail'))}</button>
+        <a class="btn soft" target="_blank" rel="noopener" href="${esc(share)}">${esc(t('inviteTg'))}</a>
+        <button class="btn ghost" id="inv-copy">${esc(t('inviteCopy'))}</button>
+      </div>`,
+    actions: [{ label: t('close') }]
+  });
+  const mail = $('#inv-mail', m.el);
+  mail.addEventListener('click', async () => {
+    mail.disabled = true;
+    try { await call('invite', { email: u.email }); mail.textContent = t('inviteSent'); toast(t('inviteSent')); }
+    catch (e) { mail.disabled = false; toast(errText(e), 'bad'); }
+  });
+  $('#inv-copy', m.el).addEventListener('click', async () => {
+    const text = t('inviteText', { url, email: u.email });
+    try { await navigator.clipboard.writeText(text); toast(t('inviteCopied')); }
+    catch (e) { modal({ title: t('inviteCopy'), body: `<textarea rows="6" style="width:100%" readonly>${esc(text)}</textarea>`, actions: [{ label: t('close') }] }); }
+  });
 }
 
 // ---------- період для картки й статистики ----------
@@ -451,7 +481,7 @@ async function renderPerson(email) {
     const days = r.days.filter(d => !['weekend', 'none', 'future'].includes(d.status) || d.startedAt || d.stops);
     el.innerHTML = `
       <section class="card">
-        <div class="row between"><h1>${esc(u.fullName || u.name)}</h1>${r.canEdit ? `<button class="btn soft small" id="p-edit">${icon('edit')} ${esc(t('edit'))}</button>` : ''}</div>
+        <div class="row between"><h1>${esc(u.fullName || u.name)}</h1><span class="row gap">${canAdd() && u.active ? `<button class="btn ghost small" id="p-invite">${esc(t('invite'))}</button>` : ''}${r.canEdit ? `<button class="btn soft small" id="p-edit">${icon('edit')} ${esc(t('edit'))}</button>` : ''}</span></div>
         <div class="muted small">${esc(u.email)} · ${esc(u.corporate ? t('corporate') : t('personal'))}</div>
         <div class="small">${esc(u.city || '—')}${u.phone ? ` · <a href="tel:${esc(u.phone)}">${esc(u.phone)}</a>` : ''}${u.active ? '' : ` · <b class="bad-text">${esc(t('inactive'))}</b>`}</div>
       </section>
@@ -465,6 +495,7 @@ async function renderPerson(email) {
           <td>${d.workedMs ? esc(fmtDur(d.workedMs)) : dash}</td><td>${cell(d.stops)}</td><td>${d.distanceM ? esc(fmtDist(d.distanceM)) : dash}</td>
           <td>${cell(d.photos)}</td><td>${cell(d.audio)}</td></tr>`).join('')}</tbody></table></div>
       ${days.length ? `<p class="muted small">${esc(t('cardHint'))}</p>` : `<div class="alert muted">${esc(t('noData'))}</div>`}`;
+    $('#p-invite')?.addEventListener('click', () => inviteModal(u));
     $('#p-edit')?.addEventListener('click', () => editUser(u, mail => { location.hash = personHref(mail); renderPerson(mail); }));
     $$('tr[data-day]', el).forEach(tr => tr.addEventListener('click', e => e.target.closest('a') || (location.hash = personHref(email) + '/' + tr.dataset.day)));
   });
