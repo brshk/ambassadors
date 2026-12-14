@@ -233,7 +233,7 @@ audio { width: 100%; }
 .ov-tbl th[scope=row] { background: none; position: static; font-weight: 600; vertical-align: middle; }
 .ov-tbl thead th { vertical-align: bottom; font-size: .78rem; }
 .ov-tbl tr.empty { opacity: .45; }
-.link-btn { background: none; border: 0; padding: 4px 0; font: inherit; font-weight: 700; color: var(--primary); cursor: pointer; text-align: left; }
+.link-btn { background: none; border: 0; padding: 4px 0; font: inherit; font-weight: 700; color: var(--primary); cursor: pointer; text-align: left; text-decoration: none; }
 .tabs { display: flex; gap: 4px; overflow-x: auto; max-width: 980px; margin: 8px auto 0; padding: 0 16px; scrollbar-width: none; }
 .tabs a { display: inline-flex; align-items: center; gap: 7px; flex: none; padding: 9px 14px; border-radius: 99px; background: var(--surface); text-decoration: none; color: var(--muted); font-weight: 600; font-size: .9rem; white-space: nowrap; }
 .tabs a.on { background: var(--ink); color: var(--lime); }
@@ -331,3 +331,12 @@ img.full { max-width: 100%; border-radius: 12px; display: block; margin-bottom: 
 
 .warn-card { border: 1px solid #e0a63a; font-size: .9rem; }
 .warn-card[hidden] { display: none; }
+
+/* картка амбасадора й статистика */
+.chip.role-marketer { background: var(--primary-soft); color: var(--primary); }
+.seg { display: flex; flex-wrap: wrap; gap: 6px; }
+.card-tbl tbody tr { cursor: pointer; }
+.bars { display: flex; align-items: flex-end; gap: 3px; height: 130px; overflow-x: auto; padding: 8px 10px; background: var(--surface); border: 1px solid var(--line); border-radius: 20px; }
+.bar { flex: 1 0 12px; max-width: 34px; height: 100%; display: flex; flex-direction: column; justify-content: flex-end; align-items: center; gap: 3px; }
+.bar i { display: block; width: 100%; background: var(--primary); border-radius: 5px 5px 0 0; min-height: 2px; }
+.bar span { font-size: .65rem; color: var(--muted); }
