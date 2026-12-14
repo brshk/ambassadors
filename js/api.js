@@ -23,11 +23,16 @@ export async function call(action, payload = {}) {
     res = window.AppCore.handleRequest(JSON.parse(JSON.stringify(req)), demoEnv());
   } else {
     let r;
+    // слабкий інтернет: не чекаємо вічно, інакше зависає і запуск, і черга відправки
+    const abort = new AbortController();
+    const limit = setTimeout(() => abort.abort(), action === 'uploadFile' ? 180000 : 45000);
     try {
-      r = await fetch(CFG.API_URL, { method: 'POST', body: JSON.stringify(req), headers: { 'Content-Type': 'text/plain;charset=utf-8' }, redirect: 'follow' });
-    } catch (e) { throw mkErr('network', e.message, true); }
-    if (!r.ok) throw mkErr('network', 'HTTP ' + r.status, true);
-    try { res = await r.json(); } catch (e) { throw mkErr('network', 'bad json', true); }
+      try {
+        r = await fetch(CFG.API_URL, { method: 'POST', body: JSON.stringify(req), headers: { 'Content-Type': 'text/plain;charset=utf-8' }, redirect: 'follow', signal: abort.signal });
+      } catch (e) { throw mkErr('network', e.message, true); }
+      if (!r.ok) throw mkErr('network', 'HTTP ' + r.status, true);
+      try { res = await r.json(); } catch (e) { throw mkErr('network', 'bad json', true); }
+    } finally { clearTimeout(limit); }
   }
   if (!res.ok) {
     if ((res.error === 'auth' || res.error === 'inactive') && action !== 'login' && action !== 'loginCode' && onAuthLost) onAuthLost(res.error);

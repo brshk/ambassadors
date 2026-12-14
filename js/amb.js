@@ -9,7 +9,7 @@ import { geoCard, bindGeoCard, getPosition, setFix, showHelp } from './geo.js';
 import { openPocket, closePocket } from './pocket.js';
 
 let rootEl = null, boot = null;
-const MIN_STEP_M = 15, MAX_ACC_M = 80, HEARTBEAT_MS = 30000, GAP_MS = 5 * 60000, LEAVE_STOP_M = 150;
+const ROUGH_ACC_M = 500, MIN_STEP_M = 15, MAX_ACC_M = 80, HEARTBEAT_MS = 30000, GAP_MS = 5 * 60000, LEAVE_STOP_M = 150;
 
 // ---------- стан зміни (localStorage, переживає перезапуск) ----------
 const key = () => 'shift_' + (boot?.user?.email || '');
@@ -68,7 +68,8 @@ function onPosition(pos) {
   lastFix = { lat: c.latitude, lng: c.longitude, acc: Math.round(c.accuracy), t: now };
   shift.lastAliveAt = new Date(now).toISOString();
   renderGps(lastFix);
-  if (c.accuracy > MAX_ACC_M) { saveShift(shift); return; }
+  renderAccWarn();
+  if (c.accuracy > MAX_ACC_M) { shift.lastPointAt = new Date(now).toISOString(); saveShift(shift); return; }
   const p = { lat: c.latitude, lng: c.longitude };
   const prev = shift.lastPos;
   const d = prev ? haversine(prev, p) : 0;
@@ -99,9 +100,10 @@ function flushTrack() {
 
 function checkGap() {
   if (!shift || shift.endedAt || isPaused() || !shift.lastAliveAt) return;
-  if (Date.now() - Date.parse(shift.lastAliveAt) > GAP_MS) {
+  const silent = Date.now() - Date.parse(shift.lastAliveAt);
+  if (silent > GAP_MS) {
     shift.trackingGaps += 1; shift.lastAliveAt = new Date().toISOString(); saveShift(shift); queueShift();
-    toast(t('gapDetected'), 'warn');
+    toast(t('gapDetected', { min: Math.round(silent / 60000) }), 'warn');
   }
 }
 
@@ -150,6 +152,7 @@ async function startShift() {
   await queueShift();
   startWatch();
   draw();
+  if (roughFix()) modal({ title: t('roughGpsTitle'), body: `<p>${esc(t('roughGps'))}</p>`, actions: [{ label: t('close') }] });
 }
 
 async function pauseShift(reason, comment = '') {
@@ -181,7 +184,7 @@ async function endShift(silent = false, serverClosed = null) {
   shift.endedAt = serverClosed || now;
   stopWatch(); stopHeartbeat();
   if (!serverClosed) await queueShift();
-  localStorage.setItem('last_' + key(), JSON.stringify({ date: shift.date, workedMs: workedMs(), endedAt: shift.endedAt, auto: !!serverClosed, stops: shift.stops }));
+  localStorage.setItem('last_' + key(), JSON.stringify({ id: shift.id, date: shift.date, workedMs: workedMs(), endedAt: shift.endedAt, auto: !!serverClosed, stops: shift.stops }));
   shift = null; saveShift(null);
   if (!silent) toast(t('shiftEnded', { time: hm(new Date()) }));
   state.boot.todayStatus = { ...(state.boot.todayStatus || {}), status: 'worked' };
@@ -401,6 +404,10 @@ function renderGps(fix, denied = false) {
   el.textContent = denied ? '—' : fix ? `±${fix.acc} ${t('m')}` : '…';
   el.className = 'gps ' + (denied ? 'bad' : fix && fix.acc <= 50 ? 'ok' : 'wait');
 }
+const roughFix = () => !!lastFix && lastFix.acc > ROUGH_ACC_M;
+function renderAccWarn() {
+  const el = $('#acc-warn'); if (el) el.hidden = !roughFix();
+}
 function renderDistance() {
   const el = $('#dist'); if (el && shift) el.textContent = fmtDist(shift.distanceM);
 }
@@ -435,7 +442,7 @@ function pocketInfo() {
     time: fmtDur(workedMs(), true),
     distance: `${t('statDist')}: ${fmtDist(shift.distanceM)}`,
     gps: ago === null ? t('pocketNoFix') : `${t('pocketLastFix', { ago: ago < 90 ? `${ago} ${t('secShort')}` : `${Math.round(ago / 60)} ${t('minShort')}` })} · ±${lastFix.acc} ${t('m')}`,
-    warn: !('wakeLock' in navigator) || (!wakeLock && document.visibilityState === 'visible') ? t('pocketNoLock') : ''
+    warn: roughFix() ? t('roughGps') : !('wakeLock' in navigator) || (!wakeLock && document.visibilityState === 'visible') ? t('pocketNoLock') : ''
   };
 }
 
@@ -477,6 +484,7 @@ function renderHome() {
       </div>
     </section>
     ${paused ? '' : `<button class="btn danger big" id="alert">${icon('siren')} ${esc(t('alertBtn'))}</button>
+      <p class="card warn-card" id="acc-warn" ${roughFix() ? '' : 'hidden'}>${esc(t('roughGps'))}</p>
       <button class="btn soft big" id="pocket">${icon('moon')} ${esc(t('pocketBtn'))}</button>
       <p class="muted small center-text">${esc(t('keepOpen'))}</p>`}
     <div class="stats">
@@ -570,7 +578,7 @@ export function render(el, b) {
   rootEl = el; boot = b;
   if (!shift) shift = loadShift();
   // зміна з іншого пристрою / після очищення сховища
-  if (!shift && b.openShift && !b.offline) {
+  if (!shift && b.openShift && !b.offline && JSON.parse(localStorage.getItem('last_' + key()) || 'null')?.id !== b.openShift.id) {
     shift = { ...b.openShift, date: ymd(new Date(b.openShift.startedAt)), endedAt: null, lastPos: null, lastAliveAt: new Date().toISOString(), trackSeq: Math.floor(Date.now() / 1000), buf: [], stops: [], currentStopId: null, reminded: false };
     saveShift(shift);
   }

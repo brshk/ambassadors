@@ -1,6 +1,6 @@
 import { t, getLang, setLang } from './i18n.js';
 import { call, DEMO, getToken, setToken, setAuthLostHandler, demoReset } from './api.js';
-import { $, esc, toast, errText, modal } from './util.js';
+import { $, esc, toast, errText, modal, ymd } from './util.js';
 import { onQueueChange, stats, kick, clearAll } from './queue.js';
 import { seedDemo, DEMO_USERS } from './demo.js';
 import { icon, LOGO } from './icons.js';
@@ -351,6 +351,13 @@ function renderSetup() {
 // ---------- boot / routing ----------
 export async function boot() {
   if (!getToken()) return renderLogin();
+  // амбасадору спершу показуємо збережене на телефоні, свіже з сервера підтягуємо потім
+  const saved = !state.boot && savedBoot();
+  if (saved) {
+    state.boot = saved; state.boot.offline = true;
+    if (saved.user.lang && saved.user.lang !== getLang()) setLang(saved.user.lang);
+    route();
+  }
   if (!state.boot) root().innerHTML = `<main class="screen center"><div class="spinner"></div><p class="muted">${esc(t('loading'))}</p></main>`;
   try {
     state.boot = await call('bootstrap');
@@ -364,8 +371,18 @@ export async function boot() {
     else return renderLogin(errText(e));
   }
   if (state.boot.user.lang && state.boot.user.lang !== getLang()) setLang(state.boot.user.lang);
-  route();
+  // не перемальовуємо форму зупинки, поки людина її заповнює
+  if (location.hash !== '#/stop' || !saved) route();
   kick();
+}
+
+function savedBoot() {
+  try {
+    const b = JSON.parse(localStorage.getItem('boot') || 'null');
+    if (b?.user?.role !== 'ambassador' || b.needsProfile || b.user.requestedRole) return null;
+    if (b.today !== ymd()) delete b.todayStatus; // вчорашній статус сьогодні не показуємо
+    return b;
+  } catch (e) { return null; }
 }
 
 export function route() {
