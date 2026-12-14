@@ -345,3 +345,6 @@ img.full { max-width: 100%; border-radius: 12px; display: block; margin-bottom: 
 
 /* показано збережені дані, поки їдуть свіжі */
 .refreshing::before { content: attr(data-refreshing); display: block; margin: 0 0 8px; font-size: .85rem; opacity: .65; }
+
+.invite-actions { display: grid; gap: 8px; }
+.invite-actions .btn { justify-content: center; text-align: center; text-decoration: none; }
