@@ -267,6 +267,7 @@ function personBlock(p, i, r) {
     ${p.stopList.length ? `<h3>${esc(t('stops'))}</h3><ol class="stop-detail">${p.stopList.map(s => `
       <li><div><b>${esc(s.name)}</b> <span class="muted small">${hm(s.arrivedAt)}${s.leftAt ? '–' + hm(s.leftAt) : ''}</span>
         ${s.lat == null ? '' : ` <a class="small" target="_blank" rel="noopener" href="https://maps.google.com/?q=${+s.lat},${+s.lng}">${icon('pin')} ${esc(t('onMap'))}</a>`}</div>
+        ${s.comment ? `<p class="small stop-comment">${esc(s.comment)}</p>` : ''}
         ${filesHtml(s.files)}
       </li>`).join('')}</ol>` : ''}
     ${p.shiftFiles?.length ? `<h3>${esc(t('endMedia'))}</h3>${filesHtml(p.shiftFiles)}` : ''}

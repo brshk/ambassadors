@@ -15,7 +15,7 @@ var AppCore = (function () {
     sessions:  { sheet: 'Сесії',            key: 'token', cols: ['token', 'email', 'createdAt', 'lastSeenAt', 'device', 'revoked'] },
     shifts:    { sheet: 'Зміни',            key: 'id',    cols: ['id', 'email', 'city', 'date', 'startedAt', 'endedAt', 'pauses', 'distanceM', 'autoClosed', 'trackingGaps', 'lastPointAt', 'reminded', 'updatedAt'] },
     track:     { sheet: 'Трек',             key: 'key',   cols: ['key', 'shiftId', 'seq', 'points'] },
-    stops:     { sheet: 'Зупинки',          key: 'id',    cols: ['id', 'shiftId', 'email', 'city', 'date', 'name', 'arrivedAt', 'leftAt', 'lat', 'lng', 'updatedAt', 'photos', 'audio'] },
+    stops:     { sheet: 'Зупинки',          key: 'id',    cols: ['id', 'shiftId', 'email', 'city', 'date', 'name', 'arrivedAt', 'leftAt', 'lat', 'lng', 'updatedAt', 'photos', 'audio', 'comment'] },
     files:     { sheet: 'Файли',            key: 'id',    cols: ['id', 'stopId', 'kind', 'name', 'mime', 'size', 'driveId', 'createdAt', 'shiftId'] },
     daysOff:   { sheet: 'Вихідні',          key: 'key',   cols: ['key', 'email', 'date', 'reason', 'at'] },
     holidays:  { sheet: 'Неробочі періоди', key: 'id',    cols: ['id', 'from', 'to', 'title', 'cities', 'createdBy'] },
@@ -469,15 +469,17 @@ var AppCore = (function () {
     var ex = ctx.get('stops', id);
     if (ex && ex.email !== u.email) throw AppError('forbidden');
     var oldLeft = ex ? ex.leftAt : '';
+    // застосунок старої версії коментар не надсилає: тоді лишаємо збережений
+    var comment = p.comment === undefined ? (ex && ex.comment) || '' : clean(p.comment, 1000);
     var row = ctx.put('stops', {
       id: id, shiftId: sh.id, email: u.email, city: sh.city, date: sh.date, name: name,
       arrivedAt: validIso(p.arrivedAt), leftAt: validIso(p.leftAt),
       lat: isFinite(+p.lat) && p.lat !== null && p.lat !== '' ? +p.lat : '', lng: isFinite(+p.lng) && p.lng !== null && p.lng !== '' ? +p.lng : '',
       updatedAt: ctx.nowIso(),
       // скільки прикріпили на телефоні (щоб порівняти з тим, що дійшло на Диск)
-      photos: attached(p.photos, ex && ex.photos), audio: attached(p.audio, ex && ex.audio)
+      photos: attached(p.photos, ex && ex.photos), audio: attached(p.audio, ex && ex.audio), comment: comment
     });
-    if (!ex) journal(ctx, 'stop', u, { at: row.arrivedAt, details: name, lat: row.lat, lng: row.lng });
+    if (!ex) journal(ctx, 'stop', u, { at: row.arrivedAt, details: comment ? name + ': ' + comment : name, lat: row.lat, lng: row.lng });
     if (row.leftAt && !oldLeft) journal(ctx, 'leave', u, { at: row.leftAt, details: name });
     updateReport(ctx, u.email, sh.date);
     return true;
@@ -757,7 +759,7 @@ var AppCore = (function () {
           .forEach(function (r) { track = track.concat(J(r.points, [])); });
         var stops = (ix.stops[k] || []).slice().sort(function (a, b) { return ms(a.arrivedAt) - ms(b.arrivedAt); }).map(function (s) {
           return {
-            id: s.id, name: s.name, arrivedAt: s.arrivedAt, leftAt: s.leftAt, lat: s.lat === '' ? null : +s.lat, lng: s.lng === '' ? null : +s.lng,
+            id: s.id, name: s.name, comment: s.comment || '', arrivedAt: s.arrivedAt, leftAt: s.leftAt, lat: s.lat === '' ? null : +s.lat, lng: s.lng === '' ? null : +s.lng,
             files: fileRows.filter(function (f) { return f.stopId === s.id; }).map(fileView)
           };
         });

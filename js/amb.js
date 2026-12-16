@@ -33,7 +33,7 @@ function queueShift() { return enqueue({ action: 'syncShift', payload: shiftPayl
 function queueStop(st) {
   return enqueue({ action: 'syncStop', ref: st.id, coalesce: 'stop:' + st.id,
     payload: { id: st.id, shiftId: shift?.id || st.shiftId, name: st.name, arrivedAt: st.arrivedAt, leftAt: st.leftAt || '', lat: st.lat, lng: st.lng,
-      photos: st.photos || 0, audio: st.audio ? 1 : 0 } });
+      photos: st.photos || 0, audio: st.audio ? 1 : 0, comment: st.comment || '' } });
 }
 
 // ---------- геолокація ----------
@@ -258,7 +258,7 @@ let stopDraft = null, recorder = null, recChunks = [], recTimer = null;
 async function openStop() {
   if (!shift || isPaused()) return;
   const now = new Date();
-  stopDraft = { id: uuid(), shiftId: shift.id, name: '', arrivedAt: now.toISOString(), leftAt: '', lat: lastFix?.lat ?? shift.lastPos?.lat ?? null, lng: lastFix?.lng ?? shift.lastPos?.lng ?? null, photos: [], audio: null };
+  stopDraft = { id: uuid(), shiftId: shift.id, name: '', comment: '', arrivedAt: now.toISOString(), leftAt: '', lat: lastFix?.lat ?? shift.lastPos?.lat ?? null, lng: lastFix?.lng ?? shift.lastPos?.lng ?? null, photos: [], audio: null };
   location.hash = '#/stop';
   if (!lastFix || Date.now() - lastFix.t > 60000) {
     getPosition(10000).then(p => { if (stopDraft) { stopDraft.lat = p.coords.latitude; stopDraft.lng = p.coords.longitude; const el = $('#stop-coords'); if (el) el.textContent = coordsText(stopDraft); } }).catch(() => {});
@@ -275,7 +275,8 @@ function renderStopForm() {
     <div class="row between"><button class="btn soft small" id="stop-back">${icon('back')} ${esc(t('back'))}</button><span class="timer-mini" id="timer-mini"></span></div>
     <h1>${esc(t('stopTitle'))}</h1>
     <p class="muted small">${esc(t('arrivedAt'))}: ${hm(s.arrivedAt)} · <span id="stop-coords">${coordsText(s)}</span></p>
-    <div class="field"><label for="sn">${esc(t('stopName'))} *</label><input id="sn" maxlength="150" placeholder="${esc(t('stopNamePh'))}" value="${esc(s.name)}" autocomplete="off"></div>`;
+    <div class="field"><label for="sn">${esc(t('stopName'))} *</label><input id="sn" maxlength="150" placeholder="${esc(t('stopNamePh'))}" value="${esc(s.name)}" autocomplete="off"></div>
+    <div class="field"><label for="sc">${esc(t('stopComment'))}</label><textarea id="sc" rows="3" maxlength="1000" placeholder="${esc(t('stopCommentPh'))}">${esc(s.comment || '')}</textarea></div>`;
   rootEl.innerHTML = `${header()}
   <main class="screen">${head}
     <section class="card">
@@ -297,6 +298,7 @@ function renderStopForm() {
   bindHeader(rerender);
   renderThumbs(); renderAudioBox();
   $('#sn')?.addEventListener('input', e => { s.name = e.target.value; });
+  $('#sc')?.addEventListener('input', e => { s.comment = e.target.value; });
   $('#report-skip')?.addEventListener('click', () => { cleanupRecorder(); stopDraft = null; location.hash = '#/'; });
   $('#stop-back')?.addEventListener('click', () => { cleanupRecorder(); stopDraft = null; location.hash = '#/'; });
   const onPhotos = async e => {
@@ -379,12 +381,13 @@ function cleanupRecorder() { try { recorder?.stop(); } catch (e) { /* */ } }
 async function saveStop() {
   const s = stopDraft;
   s.name = ($('#sn')?.value || '').trim();
+  s.comment = ($('#sc')?.value ?? s.comment ?? '').trim();
   if (!s.name) { toast(t('stopNameRequired'), 'bad'); $('#sn')?.focus(); return; }
   if (recorder) { recorder.stop(); await new Promise(r => setTimeout(r, 300)); }
   // попередня зупинка: час відходу
   const prev = shift.stops.find(x => x.id === shift.currentStopId);
   if (prev && !prev.leftAt) { prev.leftAt = s.arrivedAt; queueStop(prev); }
-  const rec = { id: s.id, shiftId: shift.id, name: s.name, arrivedAt: s.arrivedAt, leftAt: '', lat: s.lat, lng: s.lng, photos: s.photos.length, audio: !!s.audio };
+  const rec = { id: s.id, shiftId: shift.id, name: s.name, comment: s.comment, arrivedAt: s.arrivedAt, leftAt: '', lat: s.lat, lng: s.lng, photos: s.photos.length, audio: !!s.audio };
   shift.stops.push(rec); shift.currentStopId = rec.id;
   saveShift(shift);
   flushTrack();
@@ -497,7 +500,7 @@ async function stopsList(stops) {
     const pending = st.pendingRefs.has(s.id);
     return `<li class="stop-item">
       <span class="stop-ic">${icon('school')}</span>
-      <div class="grow"><b>${esc(s.name)}</b><div class="muted small">${hm(s.arrivedAt)}${s.leftAt ? '–' + hm(s.leftAt) : ''} ${s.photos ? icon('camera') + s.photos : ''} ${s.audio ? icon('mic') : ''}</div></div>
+      <div class="grow"><b>${esc(s.name)}</b><div class="muted small">${hm(s.arrivedAt)}${s.leftAt ? '–' + hm(s.leftAt) : ''} ${s.photos ? icon('camera') + s.photos : ''} ${s.audio ? icon('mic') : ''}</div>${s.comment ? `<div class="small stop-comment">${esc(s.comment)}</div>` : ''}</div>
       <span class="up ${pending ? 'wait' : 'ok'}">${pending ? icon('clock') + ' ' + esc(t('waiting')) : icon('check') + ' ' + esc(t('uploaded'))}</span></li>`;
   }).join('');
 }
