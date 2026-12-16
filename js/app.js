@@ -3,6 +3,7 @@ import { call, DEMO, getToken, setToken, setAuthLostHandler, demoReset } from '.
 import { $, esc, toast, errText, modal, ymd, roleKey, confirmDialog } from './util.js';
 import { onQueueChange, stats, kick, clearAll, failedInfo, retryFailed } from './queue.js';
 import { seedDemo, DEMO_USERS } from './demo.js';
+import { supportFooter } from './support.js';
 import { icon, LOGO } from './icons.js';
 import { installCard, bindInstall } from './install.js';
 import { geoCard, bindGeoCard } from './geo.js';
@@ -86,7 +87,8 @@ export function openMenu(rerender) {
       <div class="field"><label>${esc(t('language'))}</label>${langSwitch()}</div>
       <button class="btn soft wide" id="edit-me">${icon('edit')} ${esc(t('editProfile'))}</button>
       ${installCard()}
-      ${DEMO ? `<hr><button class="btn ghost small" id="demo-reset">${esc(t('demoReset'))}</button>` : ''}`,
+      ${DEMO ? `<hr><button class="btn ghost small" id="demo-reset">${esc(t('demoReset'))}</button>` : ''}
+      ${supportFooter()}`,
     actions: [{ label: t('logout'), kind: 'danger', value: 'logout' }],
     onClose: v => { if (v === 'logout') logout(); }
   });
