@@ -584,3 +584,15 @@ input:focus, select:focus, textarea:focus { border-color: var(--primary); box-sh
 .confetti i { position: absolute; top: -16px; width: 8px; height: 14px; border-radius: 2px; animation: cf 2.6s ease-in forwards; }
 @keyframes cf { to { transform: translateY(112vh) rotate(720deg); } }
 @media (prefers-reduced-motion: reduce) { .confetti { display: none; } .pbar > i { transition: none; } .medal.t4 svg { animation: none; } }
+
+/* відступи для кнопок, що стоять окремо між блоками */
+main > .btn, .screen > .btn, .admin-main > .btn, main > .link-btn { margin-top: 14px; margin-bottom: 14px; }
+main > .btn.small + *, main > .btn + .card, main > .btn + .day-list, main > .btn + .user-list, main > .btn + .table-wrap { margin-top: 0; }
+main > ul + .btn, main > .table-wrap + .btn, main > .card + .btn { margin-top: 16px; }
+ul + .btn, ol + .btn, .day-list + .btn, .user-list + .btn, .table-wrap + .btn, .card + .btn, .map + .btn, .alert + .btn, .kpis + .btn, .stats + .btn, p + .btn:not(.small) { margin-top: 18px; }
+.btn + ul, .btn + ol, .btn + .day-list, .btn + .user-list, .btn + .table-wrap, .btn + .card, .btn + .kpis, .btn + .map, .btn + h2, .btn + .alert { margin-top: 18px; }
+.btn + .btn:not(.small) { margin-top: 10px; }
+.day-card > * + .btn, .card > * + .btn, .stop-item > * + .btn, .person-line > * + .btn { margin-top: 12px; }
+.card > .btn.small, .day-card > .btn.small { align-self: flex-start; }
+main > * + .btn.small, .screen > * + .btn.small, div:not([class]) > * + .btn.small { margin-top: 16px; }
+main > .btn.small + .btn.small, .screen > .btn.small + .btn.small, div:not([class]) > .btn.small + .btn.small { margin-top: 12px; }
