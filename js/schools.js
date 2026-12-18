@@ -67,7 +67,9 @@ export function mountSchools(box, opts) {
       ${info(t('sf_note'), s.note ? `<span class="pre">${esc(s.note)}</span>` : '')}
       <h3>${esc(t('sf_contacts'))}</h3>
       ${s.contacts.length ? `<ul class="sch-contacts">${s.contacts.map(c => `<li><b>${esc(c.name || '—')}</b>${c.role ? ` <span class="muted small">${esc(c.role)}</span>` : ''}${c.phone ? `<a class="btn small soft" href="${esc(phoneHref(c.phone))}">${icon('phone')} ${esc(c.phone)}</a>` : ''}</li>`).join('')}</ul>` : `<p class="muted small">—</p>`}
-      ${s.vacations.length ? `<h3>${esc(t('sf_vacations'))}</h3><ul class="plain">${s.vacations.map(v => `<li>${esc(v.title || '')} <span class="muted">${esc(fmtDate(v.from, { day: 'numeric', month: 'short' }))} – ${esc(fmtDate(v.to, { day: 'numeric', month: 'short' }))}</span></li>`).join('')}</ul>` : ''}
+      <h3>${esc(t('sf_vacations'))}</h3>
+      ${s.vacations.length ? `<ul class="plain">${s.vacations.map(v => `<li>${esc(v.title || '')} <span class="muted">${esc(fmtDate(v.from, { day: 'numeric', month: 'short' }))} – ${esc(fmtDate(v.to, { day: 'numeric', month: 'short' }))}</span></li>`).join('')}</ul>` : `<p class="muted small">—</p>`}
+      <button class="btn soft small" id="sch-vac">${icon('plus')} ${esc(t('sf_addVac'))}</button>
       <div class="row wrap gap sch-actions">
         ${opts.onStop ? `<button class="btn accent" id="sch-stop">${icon('plus')} ${esc(t('schoolOnStop'))}</button>` : ''}
         <button class="btn soft" id="sch-edit">${icon('edit')} ${esc(t('schoolEdit'))}</button>
@@ -124,6 +126,7 @@ export function mountSchools(box, opts) {
     $('#sch-back', box)?.addEventListener('click', () => { st.sel = ''; st.visits = null; paint(); });
     const s = st.list.find(x => x.id === st.sel);
     $('#sch-edit', box)?.addEventListener('click', () => editSchool(s, s.city, async () => { st.visits = null; await reload(); }));
+    $('#sch-vac', box)?.addEventListener('click', () => addVacation(s, async () => { st.visits = null; await reload(); }));
     $('#sch-stop', box)?.addEventListener('click', () => opts.onStop(s));
     $('#sch-del', box)?.addEventListener('click', async () => {
       if (!(await confirmDialog(t('schoolDeleteAsk', { name: s.name }), t('schoolDeleteText'), t('schoolDelete'), t('cancel'), 'danger'))) return;
@@ -184,6 +187,26 @@ export function editSchool(s, city, done) {
       const saved = await call('saveSchool', body);
       m.close(); toast(t('schoolSavedMsg')); done && done(saved);
     } catch (e) { toast(errText(e), 'bad'); }
+  }
+}
+
+// ---------- швидке додавання канікул ----------
+export function addVacation(s, done) {
+  const m = modal({
+    title: t('sf_addVac') + ' · ' + s.name,
+    body: `<form id="vf" class="sf"><div class="field"><label for="vf-title">${esc(t('sf_vacTitle'))}</label><input id="vf-title" maxlength="80" placeholder="Осінні, зимові, весняні…"></div>
+      <div class="grid2"><div class="field"><label for="vf-from">${esc(t('sf_from'))}</label><input id="vf-from" type="date" required></div><div class="field"><label for="vf-to">${esc(t('sf_to'))}</label><input id="vf-to" type="date" required></div></div></form>`,
+    actions: [{ label: t('cancel') }, { label: t('save'), kind: 'primary', onClick: () => { save(); return false; } }]
+  });
+  const el = m.el;
+  $('#vf', el).addEventListener('submit', e => { e.preventDefault(); save(); });
+  async function save() {
+    const title = $('#vf-title', el).value.trim(), from = $('#vf-from', el).value, to = $('#vf-to', el).value;
+    if (!from || !to || to < from) { toast(t('err_bad_request'), 'bad'); return; }
+    const body = { id: s.id, city: s.city, name: s.name, district: s.district || '', address: s.address || '', grades: s.grades || '', classCount: s.classCount ?? '',
+      format: s.format || '', shifts: s.shifts || '', ways: s.ways || '', cooperate: s.cooperate || '', refusal: s.refusal || '', note: s.note || '',
+      contacts: s.contacts || [], vacations: [...(s.vacations || []), { title, from, to }] };
+    try { await call('saveSchool', body); m.close(); toast(t('schoolSavedMsg')); done && done(); } catch (e) { toast(errText(e), 'bad'); }
   }
 }
 
