@@ -1434,6 +1434,13 @@ var AppCore = (function () {
       return rows;
     }
     var out = { role: u.role, today: today, month: month, goal: MONTH_GOAL };
+    // чужий профіль: бачать усі зі свого міста (керівники: зі своїх міст); лише бали, бейджі, кубки, без контактів
+    var subj = u, viewing = false, wanted = String(p.email || '').toLowerCase().trim();
+    if (wanted && wanted !== u.email) {
+      var tg = users.filter(function (x) { return x.email === wanted; })[0];
+      if (!tg || tg.role !== 'ambassador' || tg.requestedRole || (!isAdmin(u) && allowedCities(ctx, u).indexOf(tg.city) < 0)) throw AppError('forbidden');
+      subj = tg; viewing = true;
+    }
     var weekFrom = weekStart(today), settingRows = ctx.all('settings');
     function challengeFor(city) {
       var list = cityPeopleList(city), row = settingRows.filter(function (r) { return r.key === challengeKey(city, weekFrom); })[0], cfg = row ? J(row.value, null) : null, auto = false;
@@ -1460,23 +1467,24 @@ var AppCore = (function () {
       return { city: c, points: pts, days: dd, people: list.length };
     }).sort(function (a, b) { return b.points - a.points || a.city.localeCompare(b.city); });
 
-    if (u.role === 'ambassador') {
-      var all = totalsFor(u.email), st = streaks(ctx, u, all.dayMap, today), mt = totalsFor(u.email, mFrom, mTo), td = totalsFor(u.email, today, today);
-      var vals = { days: all.days, streak: st.best, stops: all.stops, km: all.km, hours: all.hours, photos: all.photos, audio: all.audio, schools: all.schools, classes: all.classes, notes: all.notes, full: all.full, team: challengeDone(u.city) };
-      out.kind = 'amb'; out.city = u.city;
+    if (subj.role === 'ambassador') {
+      var all = totalsFor(subj.email), st = streaks(ctx, subj, all.dayMap, today), mt = totalsFor(subj.email, mFrom, mTo), td = totalsFor(subj.email, today, today);
+      var vals = { days: all.days, streak: st.best, stops: all.stops, km: all.km, hours: all.hours, photos: all.photos, audio: all.audio, schools: all.schools, classes: all.classes, notes: all.notes, full: all.full, team: challengeDone(subj.city) };
+      out.kind = 'amb'; out.city = subj.city;
+      if (viewing) out.who = { email: subj.email, name: displayName(subj), avatar: subj.avatar || '', gender: subj.gender || guessGender(subj.middleName), city: subj.city };
       out.points = all.points; out.level = levelInfo(all.points); out.streak = st;
       out.badges = AMB_BADGES.map(function (b) { return { id: b[0], value: vals[b[0]], tiers: b[1], tier: tierOf(vals[b[0]], b[1]) }; });
       out.monthStat = { days: mt.days, points: mt.points, stops: mt.stops, full: mt.full, fullPct: mt.stops ? Math.round(mt.full / mt.stops * 100) : 0 };
-      out.challenge = challengeFor(u.city);
+      out.challenge = challengeFor(subj.city); out.view = viewing;
       out.quests = [
         { id: 'shift', done: td.days >= 1, value: Math.min(td.days, 1), goal: 1 },
         { id: 'stops', done: td.stops >= 3, value: Math.min(td.stops, 3), goal: 3 },
         { id: 'photo', done: td.photos >= 1, value: Math.min(td.photos, 1), goal: 1 },
         { id: 'note', done: td.notes >= 1, value: Math.min(td.notes, 1), goal: 1 }
       ];
-      var board = boardFor(u.city, mFrom, mTo);
+      var board = boardFor(subj.city, mFrom, mTo);
       out.board = board.slice(0, 10);
-      var me = board.filter(function (r) { return r.email === u.email; })[0];
+      var me = board.filter(function (r) { return r.email === subj.email; })[0];
       out.me = me ? { rank: me.rank, total: board.length } : null;
       if (me && out.board.indexOf(me) < 0) out.board.push(me);
       // кубки: перше місце в місті за повні попередні місяці (12 місяців)
@@ -1484,7 +1492,7 @@ var AppCore = (function () {
       for (var i = 0; i < 12 && firstDay; i++) {
         mm = addDays(mm + '-01', -1).slice(0, 7);
         if (mm < firstDay.slice(0, 7)) break;
-        var bd = boardFor(u.city, mm + '-01', mm + '-31'), mine = bd.filter(function (r) { return r.email === u.email; })[0];
+        var bd = boardFor(subj.city, mm + '-01', mm + '-31'), mine = bd.filter(function (r) { return r.email === subj.email; })[0];
         if (mine && mine.points > 0) { if (mine.rank === 1) gold++; if (mine.rank <= 3) podium++; }
       }
       out.cups = { gold: gold, podium: podium };

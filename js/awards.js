@@ -111,10 +111,29 @@ function badges(d) {
 function board(d) {
   const me = state.boot?.user?.email, rows = d.board || [];
   const mine = d.me ? `<p class="muted small">${esc(t('rankOf', { r: d.me.rank, n: d.me.total }))}</p>` : '';
-  const list = rows.length && rows.some(r => r.points > 0) ? `<ul class="board">${rows.map(r => `<li class="${r.email === me ? 'me' : ''}">
-      <span class="rk r${r.rank}">${r.rank <= 3 ? icon('trophy') : r.rank}</span>${avatarHtml(r, 'sm')}<span class="nm">${esc(r.name)}</span><span class="sc">${fmt(r.points)}</span></li>`).join('')}</ul>`
+  const list = rows.length && rows.some(r => r.points > 0) ? `<ul class="board">${rows.map(r => `<li class="${r.email === me ? 'me' : ''}" data-who="${esc(r.email)}" tabindex="0" role="button">
+      <span class="rk r${r.rank}">${r.rank <= 3 ? icon('trophy') : r.rank}</span>${avatarHtml(r, 'sm')}<span class="nm">${esc(r.name)}</span><span class="sc">${fmt(r.points)}</span><span class="go" aria-hidden="true">›</span></li>`).join('')}</ul>`
     : `<p class="muted">${esc(t('boardEmpty'))}</p>`;
   return `<section class="card"><h3>${icon('trophy')} ${esc(t('boardTitle'))}${d.city ? ` · ${esc(d.city)}` : ''}</h3>${mine}${list}</section>`;
+}
+
+
+/** Публічна картка людини: рівень, кубки, серія, бейджі. Без контактів. */
+export async function openProfile(email) {
+  const m = modal({ title: t('profileTitle'), body: '<div class="spinner"></div>', actions: [{ label: t('close') }] });
+  try {
+    const d = await call('achievements', { email });
+    const w = d.who || state.boot?.user, L = d.level, earned = d.badges.filter(b => b.tier);
+    const chips = `<div class="achips"><span class="achip hot">${icon('flame')} ${esc(t('streakNow', { n: d.streak.cur }))}</span><span class="achip">${icon('star')} ${esc(t('streakBest', { n: d.streak.best }))}</span>
+      <span class="achip cup">${icon('trophy')} ${esc(t('cupsGold', { n: d.cups.gold }))}</span><span class="achip">${icon('medal')} ${esc(t('cupsPodium', { n: d.cups.podium }))}</span>
+      <span class="achip">${icon('check')} ${esc(t('fullPct', { n: d.monthStat.fullPct }))}</span></div>`;
+    const team = d.challenge ? `<p class="muted small">${icon('target')} ${esc(t('profileTeam', { v: fmt(d.challenge.value), g: fmt(d.challenge.goal) }))}</p>` : '';
+    const grid = earned.length ? `<div class="badges pub">${earned.map(b => `<div class="badge t${b.tier}">${medal(b.tier, BADGE_ICON[b.id] || 'star')}<b>${esc(t('b_' + b.id))}</b><span class="tl">${esc(t('tier' + b.tier))}</span></div>`).join('')}</div>` : `<p class="muted">${esc(t('noBadgesYet'))}</p>`;
+    const body = `<div class="center-text pf"><span class="hero-av">${avatarHtml(w, 'lg')}<em>${L.n}</em></span><h2>${esc(w.name || '')}</h2><p class="muted">${esc(w.city || d.city || '')} · ${esc(levelName(L.n))} · ${fmt(d.points)} ${esc(t('pts'))}</p>
+      ${d.me ? `<p class="muted small">${esc(t('rankOf2', { r: d.me.rank, n: d.me.total }))} · ${fmt(d.monthStat.points)} ${esc(t('pts'))}</p>` : ''}</div>${chips}${team}
+      <h3>${esc(t('badges'))} <span class="muted small">${earned.length} / ${d.badges.length}</span></h3>${grid}`;
+    m.el.querySelector('.modal-body').innerHTML = body;
+  } catch (e) { m.close(); toast(errText(e)); }
 }
 
 function cities(d) {
@@ -131,6 +150,7 @@ export async function awardsPage(el, city = '') {
     el.innerHTML = `${hero(d)}${goal(d)}${challenge(d, lead)}${quests(d)}${badges(d)}${pick}${board(d)}${cities(d)}`;
     el.querySelector('#ch-set')?.addEventListener('click', () => openChallengeForm(d, () => awardsPage(el, d.city)));
     el.querySelector('#aw-city')?.addEventListener('change', e => awardsPage(el, e.target.value));
+    el.querySelectorAll('.board li[data-who]').forEach(li => { const go = () => { if (li.dataset.who !== state.boot?.user?.email) openProfile(li.dataset.who); }; li.addEventListener('click', go); li.addEventListener('keydown', e => { if (e.key === 'Enter') go(); }); });
     checkLevelUp(d);
   };
   const old = peek('achievements', payload);
