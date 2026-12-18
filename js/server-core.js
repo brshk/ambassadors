@@ -15,11 +15,13 @@ var AppCore = (function () {
     sessions:  { sheet: 'Сесії',            key: 'token', cols: ['token', 'email', 'createdAt', 'lastSeenAt', 'device', 'revoked'] },
     shifts:    { sheet: 'Зміни',            key: 'id',    cols: ['id', 'email', 'city', 'date', 'startedAt', 'endedAt', 'pauses', 'distanceM', 'autoClosed', 'trackingGaps', 'lastPointAt', 'reminded', 'updatedAt'] },
     track:     { sheet: 'Трек',             key: 'key',   cols: ['key', 'shiftId', 'seq', 'points'] },
-    stops:     { sheet: 'Зупинки',          key: 'id',    cols: ['id', 'shiftId', 'email', 'city', 'date', 'name', 'arrivedAt', 'leftAt', 'lat', 'lng', 'updatedAt', 'photos', 'audio', 'comment'] },
+    stops:     { sheet: 'Зупинки',          key: 'id',    cols: ['id', 'shiftId', 'email', 'city', 'date', 'name', 'arrivedAt', 'leftAt', 'lat', 'lng', 'updatedAt', 'photos', 'audio', 'comment', 'classes', 'schoolId'] },
+    schools:   { sheet: 'Школи',           key: 'id',    cols: ['id', 'city', 'name', 'district', 'address', 'grades', 'classCount', 'format', 'shifts', 'ways', 'cooperate', 'refusal', 'contacts', 'vacations', 'note', 'active', 'createdBy', 'createdAt', 'updatedBy', 'updatedAt'],
+      titles: ['ID', 'Місто', 'Школа', 'Район', 'Адреса', 'Класи (від–до)', 'Кількість класів', 'Формат навчання', 'Зміни', 'Як співпрацюємо', 'Співпрацюємо', 'Причина відмови', 'Контакти', 'Канікули', 'Примітка', 'Активна', 'Створив', 'Створено', 'Змінив', 'Змінено'] },
     files:     { sheet: 'Файли',            key: 'id',    cols: ['id', 'stopId', 'kind', 'name', 'mime', 'size', 'driveId', 'createdAt', 'shiftId'] },
     daysOff:   { sheet: 'Вихідні',          key: 'key',   cols: ['key', 'email', 'date', 'reason', 'at'] },
     holidays:  { sheet: 'Неробочі періоди', key: 'id',    cols: ['id', 'from', 'to', 'title', 'cities', 'createdBy'] },
-    overrides: { sheet: 'Ручні статуси',    key: 'key',   cols: ['key', 'email', 'date', 'status', 'by', 'at'] },
+    overrides: { sheet: 'Ручні статуси',    key: 'key',   cols: ['key', 'email', 'date', 'status', 'by', 'at', 'note'] },
     settings:  { sheet: 'Налаштування',     key: 'key',   cols: ['key', 'value'] },
     codes:     { sheet: 'Коди входу',       key: 'email', cols: ['email', 'hash', 'expiresAt', 'attempts', 'sentAt', 'windowStart', 'sent'] },
     // Накопичувальні аркуші для людей: кожна дія окремим рядком і підсумок дня по кожній людині.
@@ -168,7 +170,7 @@ var AppCore = (function () {
     dayOff: 'Вихідний', dayOffCancel: 'Вихідний скасовано',
     gpsGranted: 'Дозвіл на геодані надано', gpsDenied: 'Дозвіл на геодані відхилено', install: 'Застосунок встановлено на телефон',
     userSaved: 'Адмін: змінено користувача', holidaySaved: 'Адмін: неробочий період', holidayDeleted: 'Адмін: видалено неробочий період',
-    dayStatus: 'Адмін: статус дня', settingsSaved: 'Адмін: змінено налаштування', invited: 'Надіслано запрошення', cityAsked: 'Запит на зміну міста'
+    dayStatus: 'Статус дня змінено', schoolAdded: 'Школу додано', schoolSaved: 'Школу змінено', schoolDeleted: 'Школу видалено', schoolImported: 'Імпорт шкіл', settingsSaved: 'Адмін: змінено налаштування', invited: 'Надіслано запрошення', cityAsked: 'Запит на зміну міста'
   };
   var PAUSE_NAMES = { alert: 'Повітряна тривога', personal: 'Особисті справи', tech: 'Технічна проблема', other: 'Інше' };
   var STATUS_NAMES = { worked: 'Відпрацював', active: 'На зміні', dayoff: 'Вихідний', holiday: 'Неробочий період', missed: 'Пропуск', none: '' };
@@ -470,6 +472,10 @@ var AppCore = (function () {
     if (ex && ex.email !== u.email) throw AppError('forbidden');
     var oldLeft = ex ? ex.leftAt : '';
     // застосунок старої версії коментар не надсилає: тоді лишаємо збережений
+    var classes = p.classes === undefined ? (ex && ex.classes) || '' : (isFinite(+p.classes) && p.classes !== '' && p.classes !== null && +p.classes >= 0 ? String(Math.min(99, Math.floor(+p.classes))) : '');
+    var schoolId = clean(p.schoolId, 64);
+    if (schoolId) { var sc = ctx.get('schools', schoolId); if (!sc || sc.city !== sh.city) schoolId = ''; }
+    if (p.schoolId === undefined) schoolId = (ex && ex.schoolId) || '';
     var comment = p.comment === undefined ? (ex && ex.comment) || '' : clean(p.comment, 1000);
     var row = ctx.put('stops', {
       id: id, shiftId: sh.id, email: u.email, city: sh.city, date: sh.date, name: name,
@@ -477,9 +483,9 @@ var AppCore = (function () {
       lat: isFinite(+p.lat) && p.lat !== null && p.lat !== '' ? +p.lat : '', lng: isFinite(+p.lng) && p.lng !== null && p.lng !== '' ? +p.lng : '',
       updatedAt: ctx.nowIso(),
       // скільки прикріпили на телефоні (щоб порівняти з тим, що дійшло на Диск)
-      photos: attached(p.photos, ex && ex.photos), audio: attached(p.audio, ex && ex.audio), comment: comment
+      photos: attached(p.photos, ex && ex.photos), audio: attached(p.audio, ex && ex.audio), comment: comment, classes: classes, schoolId: schoolId
     });
-    if (!ex) journal(ctx, 'stop', u, { at: row.arrivedAt, details: comment ? name + ': ' + comment : name, lat: row.lat, lng: row.lng });
+    if (!ex) journal(ctx, 'stop', u, { at: row.arrivedAt, details: (classes !== '' ? name + ' (класів: ' + classes + ')' : name) + (comment ? ': ' + comment : ''), lat: row.lat, lng: row.lng });
     if (row.leftAt && !oldLeft) journal(ctx, 'leave', u, { at: row.leftAt, details: name });
     updateReport(ctx, u.email, sh.date);
     return true;
@@ -601,7 +607,7 @@ var AppCore = (function () {
       if (+s.trackingGaps > 0) flag('gap');
       if (!s.endedAt) open = true;
     });
-    if (ov) { r.status = ov.status; flag('manual'); }
+    if (ov) { r.status = ov.status; flag('manual'); r.note = ov.note || ''; r.by = ov.by || ''; }
     else if (sh.length) r.status = open ? 'active' : 'worked';
     else if (hol) { r.status = 'holiday'; r.reason = hol.title; }
     else if (off) { r.status = 'dayoff'; r.reason = off.reason; }
@@ -759,7 +765,7 @@ var AppCore = (function () {
           .forEach(function (r) { track = track.concat(J(r.points, [])); });
         var stops = (ix.stops[k] || []).slice().sort(function (a, b) { return ms(a.arrivedAt) - ms(b.arrivedAt); }).map(function (s) {
           return {
-            id: s.id, name: s.name, comment: s.comment || '', arrivedAt: s.arrivedAt, leftAt: s.leftAt, lat: s.lat === '' ? null : +s.lat, lng: s.lng === '' ? null : +s.lng,
+            id: s.id, name: s.name, comment: s.comment || '', classes: s.classes === '' || s.classes === undefined ? null : +s.classes, arrivedAt: s.arrivedAt, leftAt: s.leftAt, lat: s.lat === '' ? null : +s.lat, lng: s.lng === '' ? null : +s.lng,
             files: fileRows.filter(function (f) { return f.stopId === s.id; }).map(fileView)
           };
         });
@@ -1043,18 +1049,146 @@ var AppCore = (function () {
 
   function setDayStatus(ctx, p, u) {
     if (!isYmd(p.date)) throw AppError('bad_request', 'date');
-    var target = ctx.get('users', clean(p.email, 120).toLowerCase()); if (!target) throw AppError('not_found');
-    if (!canSee(ctx, u, target)) throw AppError('forbidden');
-    var key = target.email + '|' + p.date;
+    var self = u.role === 'ambassador';
+    var target = self ? u : ctx.get('users', clean(p.email, 120).toLowerCase()); if (!target) throw AppError('not_found');
+    if (!self && !canSee(ctx, u, target)) throw AppError('forbidden');
+    var key = target.email + '|' + p.date, note = clean(p.note, 300);
+    if (self) {
+      // амбасадор правит лише свої минулі дні (до 31 дня), з поясненням; чужі правки адміністратора не чіпає
+      var oldOv = ctx.get('overrides', key);
+      if (p.date >= ctx.today() || p.date < addDays(ctx.today(), -31)) throw AppError('forbidden');
+      if (oldOv && oldOv.by !== u.email) throw AppError('forbidden');
+      if (p.status && ['worked', 'dayoff'].indexOf(p.status) < 0) throw AppError('bad_request', 'status');
+      if (p.status && !note) throw AppError('bad_request', 'note');
+    }
     if (!p.status) {
       if (ctx.get('overrides', key)) ctx.del('overrides', key);
       journal(ctx, 'dayStatus', u, { details: target.email + ' ' + p.date + ': автоматичний' }); updateReport(ctx, target.email, p.date); return true;
     }
     if (DAY_STATUSES.indexOf(p.status) < 0) throw AppError('bad_request', 'status');
-    ctx.put('overrides', { key: key, email: target.email, date: p.date, status: p.status, by: u.email, at: ctx.nowIso() });
-    journal(ctx, 'dayStatus', u, { details: target.email + ' ' + p.date + ': ' + (STATUS_NAMES[p.status] || p.status) });
+    ctx.put('overrides', { key: key, email: target.email, date: p.date, status: p.status, by: u.email, at: ctx.nowIso(), note: note });
+    journal(ctx, 'dayStatus', u, { details: target.email + ' ' + p.date + ': ' + (STATUS_NAMES[p.status] || p.status) + (note ? ' (' + note + ')' : '') });
     updateReport(ctx, target.email, p.date);
     return true;
+  }
+
+  // ---------- школи: єдиний каталог міста ----------
+  function normName(s) { return String(s || '').toLowerCase().replace(/[«»"'’`ʼ.,]/g, '').replace(/\s+/g, ' ').trim(); }
+  function schoolCities(ctx, u, p) {
+    if (u.role === 'ambassador') return u.city ? [u.city] : [];
+    var city = clean(p && p.city, 80);
+    if (city) { assertCity(ctx, u, city); return [city]; }
+    return allowedCities(ctx, u);
+  }
+  function cleanContacts(list) {
+    return (Array.isArray(list) ? list : []).slice(0, 12).map(function (c) {
+      return { name: clean(c && c.name, 120), role: clean(c && c.role, 80), phone: clean(c && c.phone, 80) };
+    }).filter(function (c) { return c.name || c.phone; });
+  }
+  function cleanVacations(list) {
+    return (Array.isArray(list) ? list : []).slice(0, 12).map(function (v) {
+      return { title: clean(v && v.title, 60), from: v && v.from, to: v && v.to };
+    }).filter(function (v) { return isYmd(v.from) && isYmd(v.to) && v.from <= v.to; });
+  }
+  function schoolStops(ctx, schools) {
+    var byId = {}, byName = {};
+    schools.forEach(function (s) { byId[s.id] = s; byName[s.city + '|' + normName(s.name)] = s; });
+    var res = {};
+    ctx.all('stops').forEach(function (st) {
+      var s = (st.schoolId && byId[st.schoolId]) || byName[st.city + '|' + normName(st.name)];
+      if (s) (res[s.id] = res[s.id] || []).push(st);
+    });
+    return res;
+  }
+  function schoolView(s, stops, today) {
+    var vac = J(s.vacations, []), list = stops || [], last = '';
+    list.forEach(function (x) { if (x.date > last) last = x.date; });
+    var onVac = vac.filter(function (v) { return v.from <= today && today <= v.to; })[0];
+    return {
+      id: s.id, city: s.city, name: s.name, district: s.district, address: s.address, grades: s.grades, classCount: s.classCount === '' ? null : +s.classCount,
+      format: s.format, shifts: s.shifts, ways: s.ways, cooperate: s.cooperate, refusal: s.refusal, contacts: J(s.contacts, []), vacations: vac,
+      note: s.note, lastVisit: last, visits: list.length, onVacation: onVac ? onVac.title || 'Канікули' : '', updatedBy: s.updatedBy, updatedAt: s.updatedAt
+    };
+  }
+  function listSchools(ctx, p, u) {
+    var cities = schoolCities(ctx, u, p), today = ctx.today();
+    var rows = ctx.all('schools').filter(function (s) { return truthy(s.active) && cities.indexOf(s.city) >= 0; });
+    var st = schoolStops(ctx, rows);
+    return rows.map(function (s) { return schoolView(s, st[s.id], today); })
+      .sort(function (a, b) { return a.name.localeCompare(b.name, 'uk', { numeric: true }); });
+  }
+  function getSchool(ctx, p, u) {
+    var s = ctx.get('schools', clean(p.id, 64));
+    if (!s || !truthy(s.active)) throw AppError('not_found');
+    assertCity(ctx, u, s.city);
+    var st = schoolStops(ctx, [s])[s.id] || [];
+    var visits = st.sort(function (a, b) { return a.arrivedAt < b.arrivedAt ? 1 : -1; }).slice(0, 40).map(function (x) {
+      var who = ctx.get('users', x.email);
+      return { id: x.id, date: x.date, at: x.arrivedAt, who: who ? displayName(who) : x.email, comment: x.comment || '', classes: x.classes === '' ? null : +x.classes };
+    });
+    return { school: schoolView(s, st, ctx.today()), visits: visits };
+  }
+  var SCHOOL_LABELS = { name: 'назва', district: 'район', address: 'адреса', grades: 'класи', classCount: 'кількість класів', format: 'формат', shifts: 'зміни', ways: 'співпраця', cooperate: 'статус співпраці', refusal: 'причина відмови', contacts: 'контакти', vacations: 'канікули', note: 'примітка' };
+  function fillSchool(o, p) {
+    o.name = clean(p.name, 150);
+    o.district = clean(p.district, 80); o.address = clean(p.address, 200); o.grades = clean(p.grades, 40);
+    var n = p.classCount === '' || p.classCount === null || p.classCount === undefined ? '' : Math.floor(+p.classCount);
+    o.classCount = n === '' || !isFinite(n) || n < 0 ? '' : String(Math.min(n, 200));
+    o.format = clean(p.format, 60); o.shifts = clean(p.shifts, 120); o.ways = clean(p.ways, 400);
+    o.cooperate = p.cooperate === 'yes' || p.cooperate === 'no' ? p.cooperate : '';
+    o.refusal = o.cooperate === 'no' ? clean(p.refusal, 300) : '';
+    o.contacts = JSON.stringify(cleanContacts(p.contacts)); o.vacations = JSON.stringify(cleanVacations(p.vacations));
+    o.note = clean(p.note, 1000);
+    return o;
+  }
+  function saveSchool(ctx, p, u) {
+    var ex = p.id ? ctx.get('schools', clean(p.id, 64)) : null;
+    var city = ex ? ex.city : (u.role === 'ambassador' ? u.city : clean(p.city, 80));
+    assertCity(ctx, u, city);
+    if (ex && !truthy(ex.active)) throw AppError('not_found');
+    var o = fillSchool(ex ? JSON.parse(JSON.stringify(ex)) : { id: ctx.env.uuid(), city: city, active: '1', createdBy: u.email, createdAt: ctx.nowIso() }, p);
+    if (!o.name) throw AppError('bad_request', 'name');
+    var nn = normName(o.name);
+    var dup = ctx.all('schools').filter(function (x) { return x.city === city && truthy(x.active) && x.id !== o.id && normName(x.name) === nn; })[0];
+    if (dup) throw AppError('duplicate', dup.id);
+    var changed = [];
+    if (ex) Object.keys(SCHOOL_LABELS).forEach(function (k) { if (String(ex[k]) !== String(o[k])) changed.push(SCHOOL_LABELS[k]); });
+    if (ex && !changed.length) return schoolView(ex, null, ctx.today());
+    o.updatedBy = u.email; o.updatedAt = ctx.nowIso();
+    ctx.put('schools', o);
+    journal(ctx, ex ? 'schoolSaved' : 'schoolAdded', u, { details: o.name + (ex ? ' (' + changed.join(', ') + ')' : '') });
+    return schoolView(o, null, ctx.today());
+  }
+  function deleteSchool(ctx, p, u) {
+    var s = ctx.get('schools', clean(p.id, 64)); if (!s) return true;
+    assertCity(ctx, u, s.city);
+    s.active = ''; s.updatedBy = u.email; s.updatedAt = ctx.nowIso(); ctx.put('schools', s);
+    journal(ctx, 'schoolDeleted', u, { details: s.name });
+    return true;
+  }
+  /** Одноразовий імпорт шкіл зі старої таблиці: оновлює школи з тією ж назвою, решту додає. */
+  function importSchools(ctx, p, u) {
+    var city = clean(p.city, 80); assertCity(ctx, u, city);
+    var rows = Array.isArray(p.rows) ? p.rows.slice(0, 500) : [], added = 0, updated = 0;
+    var byName = {};
+    ctx.all('schools').forEach(function (x) { if (x.city === city && truthy(x.active)) byName[normName(x.name)] = x; });
+    rows.forEach(function (r) {
+      var name = clean(r && r.name, 150); if (!name) return;
+      var ex = byName[normName(name)];
+      // порожні значення з імпорту не стирають те, що вже є в картці
+      var rr = {};
+      ['name', 'district', 'address', 'grades', 'classCount', 'format', 'shifts', 'ways', 'cooperate', 'refusal', 'note', 'contacts', 'vacations'].forEach(function (k) {
+        var v = r[k], empty = v === '' || v == null || (Array.isArray(v) && !v.length);
+        if (!empty) rr[k] = v;
+        else if (ex) rr[k] = (k === 'contacts' || k === 'vacations') ? J(ex[k], []) : ex[k];
+      });
+      var o = fillSchool(ex ? JSON.parse(JSON.stringify(ex)) : { id: ctx.env.uuid(), city: city, active: '1', createdBy: u.email, createdAt: ctx.nowIso() }, rr);
+      o.updatedBy = u.email; o.updatedAt = ctx.nowIso();
+      ctx.put('schools', o); byName[normName(name)] = o;
+      if (ex) updated++; else added++;
+    });
+    journal(ctx, 'schoolImported', u, { details: city + ': додано ' + added + ', оновлено ' + updated });
+    return { added: added, updated: updated };
   }
 
   function getSettings(ctx) {
@@ -1120,9 +1254,14 @@ var AppCore = (function () {
     invite:       { fn: invite },
     getSettings:  { admin: true, fn: getSettings },
     saveSettings: { admin: true, fn: saveSettings },
-    listLogins:   { admin: true, fn: listLogins }
+    listLogins:   { admin: true, fn: listLogins },
+    listSchools:  { fn: listSchools },
+    getSchool:    { fn: getSchool },
+    saveSchool:   { fn: saveSchool },
+    deleteSchool: { admin: true, fn: deleteSchool },
+    importSchools:{ admin: true, fn: importSchools }
   };
-  var READ_ONLY = ['bootstrap', 'feed', 'day', 'overview', 'cityStats', 'person', 'getFile', 'listHolidays', 'listUsers', 'getSettings', 'listLogins'];
+  var READ_ONLY = ['bootstrap', 'feed', 'day', 'overview', 'cityStats', 'person', 'getFile', 'listHolidays', 'listUsers', 'getSettings', 'listLogins', 'listSchools', 'getSchool'];
 
   function handleRequest(req, env) {
     try {

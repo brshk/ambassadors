@@ -8,8 +8,8 @@ export const DEMO = !CFG.API_URL;
 let token = localStorage.getItem('token') || '';
 export function getToken() { return token; }
 // Остання відповідь на перегляд: екран малюється одразу з неї, а свіжі дані підтягуються слідом.
-const KEEP = ['overview', 'feed', 'day', 'cityStats', 'person', 'listUsers', 'listHolidays', 'listLogins'];
-const READS = [...KEEP, 'bootstrap', 'getFile', 'getSettings', 'clientEvent', 'setLang'];
+const KEEP = ['overview', 'feed', 'day', 'cityStats', 'person', 'listUsers', 'listHolidays', 'listLogins', 'listSchools'];
+const READS = [...KEEP, 'bootstrap', 'getFile', 'getSettings', 'clientEvent', 'setLang', 'getSchool'];
 const SEEN = 'seen';
 const readSeen = () => { try { return JSON.parse(localStorage.getItem(SEEN) || '[]'); } catch (e) { return []; } };
 const seenKey = (action, payload) => action + JSON.stringify(payload);

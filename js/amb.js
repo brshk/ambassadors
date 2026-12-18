@@ -7,6 +7,8 @@ import { header, bindHeader, openMenu, state, rerender } from './app.js';
 import { icon } from './icons.js';
 import { geoCard, bindGeoCard, getPosition, setFix, showHelp } from './geo.js';
 import { openPocket, closePocket } from './pocket.js';
+import { mountSchools, pickSchool } from './schools.js';
+import { downloadXlsx } from './xlsx.js';
 
 let rootEl = null, boot = null;
 const ROUGH_ACC_M = 500, MIN_STEP_M = 15, MAX_ACC_M = 80, WEAK_WARN_MS = 60000, HEARTBEAT_MS = 30000, GAP_MS = 5 * 60000, LEAVE_STOP_M = 150;
@@ -33,7 +35,7 @@ function queueShift() { return enqueue({ action: 'syncShift', payload: shiftPayl
 function queueStop(st) {
   return enqueue({ action: 'syncStop', ref: st.id, coalesce: 'stop:' + st.id,
     payload: { id: st.id, shiftId: shift?.id || st.shiftId, name: st.name, arrivedAt: st.arrivedAt, leftAt: st.leftAt || '', lat: st.lat, lng: st.lng,
-      photos: st.photos || 0, audio: st.audio ? 1 : 0, comment: st.comment || '' } });
+      photos: st.photos || 0, audio: st.audio ? 1 : 0, comment: st.comment || '', classes: st.classes ?? '', schoolId: st.schoolId || '' } });
 }
 
 // ---------- геолокація ----------
@@ -172,6 +174,8 @@ async function pauseShift(reason, comment = '') {
 
 function resumeShift() {
   if (!shift || !isPaused()) return;
+  const note = $('#pause-note');
+  if (note) shift.pauses[shift.pauses.length - 1].comment = note.value.trim().slice(0, 300);
   shift.pauses[shift.pauses.length - 1].to = new Date().toISOString();
   shift.lastAliveAt = new Date().toISOString();
   shift.lastPos = null;
@@ -255,16 +259,28 @@ function cancelDayOff() {
 // ---------- зупинка ----------
 let stopDraft = null, recorder = null, recChunks = [], recTimer = null;
 
-async function openStop() {
+async function openStop(school = null) {
   if (!shift || isPaused()) return;
   const now = new Date();
-  stopDraft = { id: uuid(), shiftId: shift.id, name: '', comment: '', arrivedAt: now.toISOString(), leftAt: '', lat: lastFix?.lat ?? shift.lastPos?.lat ?? null, lng: lastFix?.lng ?? shift.lastPos?.lng ?? null, photos: [], audio: null };
+  stopDraft = { id: uuid(), shiftId: shift.id, name: '', schoolId: '', comment: '', classes: '', arrivedAt: now.toISOString(), leftAt: '', lat: lastFix?.lat ?? shift.lastPos?.lat ?? null, lng: lastFix?.lng ?? shift.lastPos?.lng ?? null, photos: [], audio: null };
+  if (school) { stopDraft.name = school.name; stopDraft.schoolId = school.id; stopDraft.school = school; }
   location.hash = '#/stop';
   if (!lastFix || Date.now() - lastFix.t > 60000) {
     getPosition(10000).then(p => { if (stopDraft) { stopDraft.lat = p.coords.latitude; stopDraft.lng = p.coords.longitude; const el = $('#stop-coords'); if (el) el.textContent = coordsText(stopDraft); } }).catch(() => {});
   }
 }
 function coordsText(s) { return s.lat != null ? `${(+s.lat).toFixed(5)}, ${(+s.lng).toFixed(5)}` : t('coordsNone'); }
+
+function schoolInfo(sc) {
+  if (!sc) return '';
+  const c = (sc.contacts || []).find(x => x.phone);
+  return `<div class="school-info">
+    ${sc.classCount != null ? `<div class="small">${esc(t('schoolClassesIn', { n: sc.classCount }))}</div>` : ''}
+    ${c ? `<div class="small">${esc(c.name || '')} <a href="tel:${esc(String(c.phone).replace(/[^\d+]/g, ''))}">${esc(c.phone)}</a></div>` : ''}
+    ${sc.onVacation ? `<div class="chip warn">${esc(t('schoolOnVac', { title: sc.onVacation }))}</div>` : ''}
+    ${sc.cooperate === 'no' ? `<div class="chip bad">${esc(t('schoolNo'))}${sc.refusal ? ': ' + esc(sc.refusal) : ''}</div>` : ''}
+  </div>`;
+}
 
 function renderStopForm() {
   if (!stopDraft) { location.hash = '#/'; return; }
@@ -275,7 +291,11 @@ function renderStopForm() {
     <div class="row between"><button class="btn soft small" id="stop-back">${icon('back')} ${esc(t('back'))}</button><span class="timer-mini" id="timer-mini"></span></div>
     <h1>${esc(t('stopTitle'))}</h1>
     <p class="muted small">${esc(t('arrivedAt'))}: ${hm(s.arrivedAt)} · <span id="stop-coords">${coordsText(s)}</span></p>
-    <div class="field"><label for="sn">${esc(t('stopName'))} *</label><input id="sn" maxlength="150" placeholder="${esc(t('stopNamePh'))}" value="${esc(s.name)}" autocomplete="off"></div>
+    <div class="field"><label for="sn">${esc(t('stopName'))} *</label>
+      <button type="button" class="btn soft wide" id="pick-school">${icon('school')} ${esc(t(s.schoolId ? 'changeSchool' : 'pickSchool'))}</button>
+      <input id="sn" maxlength="150" placeholder="${esc(t('stopNamePh'))}" value="${esc(s.name)}" autocomplete="off">
+      <div id="school-info">${schoolInfo(s.school)}</div></div>
+    <div class="field"><label for="sk">${esc(t('stopClasses'))}</label><input id="sk" type="number" inputmode="numeric" min="0" max="99" step="1" value="${esc(s.classes ?? '')}"></div>
     <div class="field"><label for="sc">${esc(t('stopComment'))}</label><textarea id="sc" rows="3" maxlength="1000" placeholder="${esc(t('stopCommentPh'))}">${esc(s.comment || '')}</textarea></div>`;
   rootEl.innerHTML = `${header()}
   <main class="screen">${head}
@@ -297,8 +317,16 @@ function renderStopForm() {
   </main>`;
   bindHeader(rerender);
   renderThumbs(); renderAudioBox();
-  $('#sn')?.addEventListener('input', e => { s.name = e.target.value; });
+  $('#sn')?.addEventListener('input', e => {
+    s.name = e.target.value;
+    if (s.schoolId && s.school && s.name !== s.school.name) { s.schoolId = ''; s.school = null; $('#school-info').innerHTML = ''; $('#pick-school').lastChild.textContent = ' ' + t('pickSchool'); }
+  });
+  $('#pick-school')?.addEventListener('click', () => pickSchool(boot.user.city, sc => {
+    if (sc) { s.name = sc.name; s.schoolId = sc.id; s.school = sc; } else { s.schoolId = ''; s.school = null; }
+    renderStopForm(); if (!sc) $('#sn')?.focus();
+  }));
   $('#sc')?.addEventListener('input', e => { s.comment = e.target.value; });
+  $('#sk')?.addEventListener('input', e => { s.classes = e.target.value; });
   $('#report-skip')?.addEventListener('click', () => { cleanupRecorder(); stopDraft = null; location.hash = '#/'; });
   $('#stop-back')?.addEventListener('click', () => { cleanupRecorder(); stopDraft = null; location.hash = '#/'; });
   const onPhotos = async e => {
@@ -382,12 +410,13 @@ async function saveStop() {
   const s = stopDraft;
   s.name = ($('#sn')?.value || '').trim();
   s.comment = ($('#sc')?.value ?? s.comment ?? '').trim();
+  s.classes = ($('#sk')?.value ?? s.classes ?? '').toString().trim();
   if (!s.name) { toast(t('stopNameRequired'), 'bad'); $('#sn')?.focus(); return; }
   if (recorder) { recorder.stop(); await new Promise(r => setTimeout(r, 300)); }
   // попередня зупинка: час відходу
   const prev = shift.stops.find(x => x.id === shift.currentStopId);
   if (prev && !prev.leftAt) { prev.leftAt = s.arrivedAt; queueStop(prev); }
-  const rec = { id: s.id, shiftId: shift.id, name: s.name, comment: s.comment, arrivedAt: s.arrivedAt, leftAt: '', lat: s.lat, lng: s.lng, photos: s.photos.length, audio: !!s.audio };
+  const rec = { id: s.id, shiftId: shift.id, name: s.name, schoolId: s.schoolId || '', comment: s.comment, classes: s.classes, arrivedAt: s.arrivedAt, leftAt: '', lat: s.lat, lng: s.lng, photos: s.photos.length, audio: !!s.audio };
   shift.stops.push(rec); shift.currentStopId = rec.id;
   saveShift(shift);
   flushTrack();
@@ -500,7 +529,7 @@ async function stopsList(stops) {
     const pending = st.pendingRefs.has(s.id);
     return `<li class="stop-item">
       <span class="stop-ic">${icon('school')}</span>
-      <div class="grow"><b>${esc(s.name)}</b><div class="muted small">${hm(s.arrivedAt)}${s.leftAt ? '–' + hm(s.leftAt) : ''} ${s.photos ? icon('camera') + s.photos : ''} ${s.audio ? icon('mic') : ''}</div>${s.comment ? `<div class="small stop-comment">${esc(s.comment)}</div>` : ''}</div>
+      <div class="grow"><b>${esc(s.name)}</b><div class="muted small">${hm(s.arrivedAt)}${s.leftAt ? '–' + hm(s.leftAt) : ''} ${s.classes !== '' && s.classes != null ? t('stopClassesShort', { n: s.classes }) : ''} ${s.photos ? icon('camera') + s.photos : ''} ${s.audio ? icon('mic') : ''}</div>${s.comment ? `<div class="small stop-comment">${esc(s.comment)}</div>` : ''}</div>
       <span class="up ${pending ? 'wait' : 'ok'}">${pending ? icon('clock') + ' ' + esc(t('waiting')) : icon('check') + ' ' + esc(t('uploaded'))}</span></li>`;
   }).join('');
 }
@@ -537,6 +566,7 @@ function stat(ic, label, value, id = '') {
 function bottomNav(active) {
   return `<nav class="bottom-nav">
     <a href="#/" class="${active === 'home' ? 'on' : ''}">${icon('home')}<span>${esc(t('navShift'))}</span></a>
+    <a href="#/schools" class="${active === 'schools' ? 'on' : ''}">${icon('school')}<span>${esc(t('navSchools'))}</span></a>
     <a href="#/history" class="${active === 'history' ? 'on' : ''}">${icon('calendar')}<span>${esc(t('navDays'))}</span></a>
     <button type="button" id="nav-me">${icon('user')}<span>${esc(t('navProfile'))}</span></button>
   </nav>`;
@@ -556,7 +586,9 @@ function renderHome() {
     <section class="shift-card ${paused ? 'paused' : 'working'}">
       <div class="shift-state"><span class="pulse"></span>${esc(t(paused ? 'paused' : 'working'))}</div>
       ${ring(`<div class="timer" id="timer">00:00:00</div><div class="goal">${esc(t('shiftGoal', { h: b.settings.remindAfterHours || 5 }))}</div>`)}
-      ${paused ? `<p class="pause-info">${esc(t('pauseSince', { time: hm(lp.from), reason: t('pr_' + lp.reason) + (lp.comment ? ' — ' + lp.comment : '') }))}</p>
+      ${paused ? `<p class="pause-info">${esc(t('pauseSince', { time: hm(lp.from), reason: t('pr_' + lp.reason) }))}</p>
+        <div class="field pause-note"><label for="pause-note">${esc(t('pauseNote'))}</label>
+          <textarea id="pause-note" rows="3" maxlength="300" placeholder="${esc(t('pauseNotePh'))}">${esc(lp.comment || '')}</textarea></div>
         <button class="btn accent big" id="resume">${icon('play')} ${esc(t('resumeBtn'))}</button>` : `
         <button class="btn accent big" id="add-stop">${icon('plus')} ${esc(t('addStop'))}</button>`}
       <div class="row gap">
@@ -564,6 +596,7 @@ function renderHome() {
         <button class="btn glass grow" id="end">${icon('stop')} ${esc(t('endShift'))}</button>
       </div>
     </section>
+    ${paused && lp.reason === 'alert' ? `<button class="btn accent big" id="alert-end">${icon('play')} ${esc(t('alertEndBtn'))}</button>` : ''}
     ${paused ? '' : `<button class="btn danger big" id="alert">${icon('siren')} ${esc(t('alertBtn'))}</button>
       <button class="btn soft big" id="pocket">${icon('moon')} ${esc(t('pocketBtn'))}</button>
       <p class="muted small center-text">${esc(t('keepOpen'))}</p>`}
@@ -619,6 +652,9 @@ function renderHome() {
   $('#alert')?.addEventListener('click', () => pauseShift('alert'));
   $('#pause')?.addEventListener('click', askPause);
   $('#resume')?.addEventListener('click', resumeShift);
+  $('#alert-end')?.addEventListener('click', resumeShift);
+  $('#pause-note')?.addEventListener('input', e => { const p = shift?.pauses[shift.pauses.length - 1]; if (p && !p.to) { p.comment = e.target.value.slice(0, 300); saveShift(shift); } });
+  $('#pause-note')?.addEventListener('change', () => queueShift());
   $('#end')?.addEventListener('click', askEnd);
   $('#show-dist')?.addEventListener('change', e => { localStorage.setItem('showDist', e.target.checked ? '1' : '0'); draw(); });
   if (shift) { tickTimer(); renderGps(lastFix); stopsList(shift.stops); }
@@ -627,6 +663,43 @@ function renderHome() {
     const last = (() => { try { return JSON.parse(localStorage.getItem('last_' + key()) || 'null'); } catch (e) { return null; } })();
     if (last && last.date === today && last.stops?.length) stopsList(last.stops);
   }
+}
+
+// ---------- школи ----------
+function renderSchools() {
+  rootEl.innerHTML = `${header()}<main class="screen with-nav wide-screen">
+    <h1>${esc(t('schools'))}</h1>
+    <div id="sch-box"></div></main>${bottomNav('schools')}`;
+  bindHeader(rerender);
+  bindNav();
+  mountSchools($('#sch-box'), {
+    city: '', canDelete: false, canImport: false,
+    onStop: school => { if (!shift || isPaused()) return toast(t('startShiftFirst'), 'bad'); openStop(school); }
+  });
+}
+
+// ---------- виправлення минулого дня ----------
+function dayFixBtn(d, p) {
+  const me = boot.user.email;
+  if (d.date >= ymd() || d.date < addDays(ymd(), -31)) return '';
+  if (p.flags.includes('manual') && p.by === me) return `<button class="btn ghost small" data-fix="${esc(d.date)}" data-cancel="1">${esc(t('dayFixCancel'))}</button>`;
+  if (p.status === 'missed') return `<button class="btn soft small" data-fix="${esc(d.date)}">${icon('edit')} ${esc(t('dayFix'))}</button>`;
+  return '';
+}
+function fixDay(date, cancel, done) {
+  const send = async body => { try { await call('setDayStatus', { date, ...body }); toast(t('dayFixSaved')); done(); } catch (e) { toast(errText(e), 'bad'); } };
+  if (cancel) return send({ status: '' });
+  const m = modal({
+    title: `${t('dayFixTitle')}: ${fmtDate(date)}`,
+    body: `<div class="field"><label class="check"><input type="radio" name="df" value="worked" checked> ${esc(t('dayFixWorked'))}</label>
+      <label class="check"><input type="radio" name="df" value="dayoff"> ${esc(t('dayFixOff'))}</label></div>
+      <div class="field"><label for="df-note">${esc(t('dayFixNote'))}</label><textarea id="df-note" rows="3" maxlength="300" placeholder="${esc(t('dayFixNotePh'))}"></textarea></div>`,
+    actions: [{ label: t('cancel') }, { label: t('save'), kind: 'primary', onClick: () => {
+      const note = $('#df-note', m.el).value.trim();
+      if (!note) { toast(t('err_note'), 'bad'); return false; }
+      send({ status: $('[name="df"]:checked', m.el).value, note });
+    } }]
+  });
 }
 
 // ---------- історія ----------
@@ -638,12 +711,17 @@ async function renderHistory() {
   bindNav();
   const box = $('#hist'), range = { from: addDays(ymd(), -30), to: ymd() };
   const paint = r => {
-    box.innerHTML = `<ul class="day-list">${r.days.map(d => {
+    box.innerHTML = `<button class="btn soft small" id="hist-xl">${icon('download')} ${esc(t('exportXlsx'))}</button><ul class="day-list">${r.days.map(d => {
       const p = d.people[0];
       return `<li class="day-card"><div class="day-date">${esc(fmtDate(d.date))}${d.holiday ? ` <span class="muted small">· ${esc(d.holiday)}</span>` : ''}</div>
         <div class="row wrap gap">${statusChip(p.status)}${flagChips(p.flags)}</div>
+        ${p.note ? `<p class="small muted pre">${esc(t('dayFixNoteShow', { note: p.note }))}</p>` : ''}
+        ${dayFixBtn(d, p)}
         ${p.workedMs ? `<div class="muted small metrics">${icon('clock')} ${fmtDur(p.workedMs)} ${icon('school')} ${p.stops} ${icon('route')} ${fmtDist(p.distanceM)}</div>` : ''}</li>`;
     }).join('')}</ul>`;
+    $('#hist-xl').addEventListener('click', () => downloadXlsx('Мої дні', [['Дата', 'Статус', 'Годин', 'Зупинок', 'Відстань, км', 'Пояснення'],
+      ...r.days.map(d => { const p = d.people[0]; return [d.date, p.status, +(p.workedMs / 3600000).toFixed(2), p.stops, +((p.distanceM || 0) / 1000).toFixed(2), p.note || '']; })], 'Мої дні'));
+    $$('[data-fix]', box).forEach(b => b.addEventListener('click', () => fixDay(b.dataset.fix, b.dataset.cancel === '1', () => renderHistory())));
   };
   const old = peek('feed', range);
   if (old) paint(old);
@@ -661,6 +739,7 @@ function draw() {
   if (h === '#/stop' && shift && stopDraft && !stopDraft.final) return renderStopForm();
   if (h === '#/report' && !shift && stopDraft?.final) return renderStopForm();
   if (h === '#/history') return renderHistory();
+  if (h === '#/schools') return renderSchools();
   if (h === '#/stop' || h === '#/report') location.hash = '#/';
   renderHome();
 }

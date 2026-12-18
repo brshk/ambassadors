@@ -6,6 +6,20 @@ import { $, $$, esc, ymd, hm, addDays, fmtDate, fmtDur, fmtDist, fmtSize, toast,
 import { header, bindHeader, state, rerender } from './app.js';
 import { icon } from './icons.js';
 import { loadLeaflet } from './map.js';
+import { mountSchools } from './schools.js';
+import { downloadXlsx } from './xlsx.js';
+
+// Дані для кнопок «Завантажити в Excel»: кожен екран кладе сюди функцію, що повертає рядки.
+const exportData = {};
+const xlBtn = key => `<button class="btn soft small" data-xl="${key}">${icon('download')} ${esc(t('exportXlsx'))}</button>`;
+if (!window.__xlBound) {
+  window.__xlBound = true;
+  document.addEventListener('click', e => {
+    const b = e.target.closest('[data-xl]'); if (!b) return;
+    const d = exportData[b.dataset.xl]; if (d) { const x = d(); downloadXlsx(x.name, x.rows, x.sheet); }
+  });
+}
+const statusName = s => { const k = 'st_' + s; const v = t(k); return v === k ? s : v; };
 
 let rootEl = null, boot = null;
 const isAdmin = () => ['admin', 'superadmin'].includes(boot.user.role);
@@ -25,12 +39,12 @@ function setCity(c) { localStorage.setItem('adminCity', c); }
 
 function shell(content, active) {
   const city = getCity();
-  const tabs = [['overview', 'home'], ['feed', 'calendar'], ['stats', 'route']].concat(isAdmin() ? [['users', 'users'], ['holidays', 'sun'], ['settings', 'settings'], ['logins', 'key']] : isViewer() ? [['users', 'users']] : []);
+  const tabs = [['overview', 'home'], ['feed', 'calendar'], ['stats', 'route'], ['schools', 'school']].concat(isAdmin() ? [['users', 'users'], ['holidays', 'sun'], ['settings', 'settings'], ['logins', 'key']] : isViewer() ? [['users', 'users']] : []);
   return `${header()}
   <div class="admin-layout">
     <aside class="admin-side">
       <nav class="tabs">${tabs.map(([k, ic]) => `<a href="#/${k}" class="${active === k ? 'on' : ''}">${icon(ic)} <span>${esc(t(k === 'users' && isViewer() ? 'ambassadors' : k))}</span></a>`).join('')}</nav>
-      ${active === 'feed' || active === 'stats' ? `<div class="admin-bar"><label for="city-sel">${esc(t('city'))}</label>
+      ${active === 'feed' || active === 'stats' || active === 'schools' ? `<div class="admin-bar"><label for="city-sel">${esc(t('city'))}</label>
         <select id="city-sel">${(boot.allowedCities || []).map(c => `<option ${c === city ? 'selected' : ''}>${esc(c)}</option>`).join('')}</select></div>` : ''}
     </aside>
     <main class="screen admin-main page-${active}">${content}</main>
@@ -118,13 +132,18 @@ function paintOverview(el, r) {
   const people = r.people.slice().sort((a, b) => (STATUS_ORDER[a.status] ?? 9) - (STATUS_ORDER[b.status] ?? 9) || a.city.localeCompare(b.city) || a.name.localeCompare(b.name));
   const num = (n, cls = '') => n ? `<b class="${cls}">${n}</b>` : `<span class="muted">0</span>`;
 
+  exportData.ov = () => ({ name: 'Огляд ' + (ovDate || ymd()), sheet: 'Огляд', rows: [
+    ['Місто', 'Людей', 'На зміні', 'Відпрацювали', 'Ще не почали', 'Не вийшли', 'Вихідні', 'Годин', 'Зупинок', 'Відстань, км'],
+    ...cities.map(c => [c.city, c.total, c.active, c.worked, c.pending, c.missed, c.off, +(c.workedMs / 3600000).toFixed(2), c.stops, +(c.distanceM / 1000).toFixed(2)]),
+    [], ['Амбасадор', 'Місто', 'Статус', 'Початок', 'Кінець', 'Годин', 'Зупинок', 'Відстань, км'],
+    ...people.map(p => [p.name, p.city, statusName(p.status), p.startedAt ? hm(p.startedAt) : '', p.endedAt ? hm(p.endedAt) : '', +((p.workedMs || 0) / 3600000).toFixed(2), p.stops, +((p.distanceM || 0) / 1000).toFixed(2)])] });
   const keep = $('#ov-map', el);   // карту не перестворюємо, щоб не збивати масштаб
   el.innerHTML = `
     ${r.requests ? `<a class="alert warn req-alert" href="#/users">${esc(t('requestsAlert', { n: r.requests }))}</a>` : ''}
     <div class="kpis">${tiles.map(([k, label, v, tone]) => `<div class="kpi ${v && tone ? tone : ''}" data-kpi="${k}"><b>${esc(v)}</b><span>${esc(label)}</span></div>`).join('')}</div>
     <div class="ov-grid">
       <section>
-        <h2>${esc(t('citiesTitle'))}</h2>
+        <div class="row between wrap gap"><h2>${esc(t('citiesTitle'))}</h2>${xlBtn('ov')}</div>
         <div class="table-wrap"><table class="tbl ov-tbl">
           <thead><tr><th>${esc(t('city'))}</th><th>${esc(t('colPeople'))}</th><th>${esc(t('kpiActive'))}</th><th>${esc(t('kpiWorked'))}</th><th>${esc(t('kpiPending'))}</th><th>${esc(t('kpiMissed'))}</th><th>${esc(t('colOff'))}</th><th>${esc(t('workTime'))}</th><th>${esc(t('stops'))}</th><th>${esc(t('distance'))}</th></tr></thead>
           <tbody>${cities.map(c => `<tr class="${c.total ? '' : 'empty'}">
@@ -204,7 +223,10 @@ async function renderFeed() {
   if (!city) { $('#feed').innerHTML = `<p class="muted">—</p>`; return; }
   const box = $('#feed');
   const load = loader('feed', { city, from: addDays(ymd(), -(feedDays - 1)), to: ymd() }, box, r => {
+    exportData.feed = () => ({ name: `Стрічка ${city}`, sheet: 'Стрічка', rows: [['Дата', 'Амбасадор', 'Статус', 'Годин', 'Зупинок', 'Відстань, км', 'Пояснення'],
+      ...r.days.flatMap(d => d.people.map(p => [d.date, p.name, statusName(p.status), +((p.workedMs || 0) / 3600000).toFixed(2), p.stops, +((p.distanceM || 0) / 1000).toFixed(2), p.note || '']))] });
     box.innerHTML = `
+      ${xlBtn('feed')}
       ${!r.people.length ? `<div class="alert muted">${esc(t('noAmbassadors'))}</div>` : ''}
       <ul class="day-list">${r.days.map(d => `
         <li><a class="day-card link ${d.weekend ? 'weekend' : ''}" href="#/day/${d.date}">
@@ -265,7 +287,7 @@ function personBlock(p, i, r) {
         ${s.trackingGaps ? `<dt>${icon('signal')}</dt><dd>${esc(t('fl_gap'))} ×${s.trackingGaps}</dd>` : ''}
       </dl>`).join('') : `<p class="muted">${esc(t('noShift'))}</p>`}
     ${p.stopList.length ? `<h3>${esc(t('stops'))}</h3><ol class="stop-detail">${p.stopList.map(s => `
-      <li><div><b>${esc(s.name)}</b> <span class="muted small">${hm(s.arrivedAt)}${s.leftAt ? '–' + hm(s.leftAt) : ''}</span>
+      <li><div><b>${esc(s.name)}</b> <span class="muted small">${hm(s.arrivedAt)}${s.leftAt ? '–' + hm(s.leftAt) : ''}</span>${s.classes == null ? '' : ` <span class="muted small">· ${esc(t('stopClassesShort', { n: s.classes }))}</span>`}
         ${s.lat == null ? '' : ` <a class="small" target="_blank" rel="noopener" href="https://maps.google.com/?q=${+s.lat},${+s.lng}">${icon('pin')} ${esc(t('onMap'))}</a>`}</div>
         ${s.comment ? `<p class="small stop-comment">${esc(s.comment)}</p>` : ''}
         ${filesHtml(s.files)}
@@ -338,9 +360,11 @@ async function renderUsers() {
   $('#add-user')?.addEventListener('click', () => editUser(null, renderUsers));
   const box = $('#users');
   await loader('listUsers', {}, box, list => {
+    exportData.users = () => ({ name: 'Користувачі', sheet: 'Користувачі', rows: [['ПІБ', 'Пошта', 'Телефон', 'Роль', 'Місто', 'Активний', 'Останній вхід'],
+      ...list.map(u => [u.fullName || u.googleName || '', u.email, u.phone || '', t(roleKey(u)), u.role === 'director' || u.role === 'marketer' ? (u.cities || []).join(', ') : u.city || '', u.active ? 'Так' : 'Ні', u.lastLoginAt || ''])] });
     const requests = isAdmin() ? list.filter(u => u.requestedRole && u.active) : [];
     const moves = isAdmin() ? list.filter(u => u.cityRequest && u.active && ['director', 'marketer'].includes(u.role)) : [];
-    box.innerHTML = `${moves.length ? `<section class="requests"><h2>${esc(t('cityRequestsTitle'))}</h2><ul class="user-list">${moves.map(u => `
+    box.innerHTML = `${xlBtn('users')}${moves.length ? `<section class="requests"><h2>${esc(t('cityRequestsTitle'))}</h2><ul class="user-list">${moves.map(u => `
       <li class="card">
         <b>${esc(u.fullName || u.name)}</b> <span class="chip role-${u.role}">${esc(t('role_' + u.role))}</span>
         <div class="muted small">${esc(u.email)}</div>
@@ -531,7 +555,10 @@ async function renderStats() {
 function paintStats(el, r) {
   const people = r.people.slice().sort((a, b) => b.workedMs - a.workedMs || a.name.localeCompare(b.name));
   const top = Math.max(1, ...r.days.map(d => d.workedMs));
+  exportData.stats = () => ({ name: `Статистика ${r.city || getCity()} ${r.from}–${r.to}`, sheet: 'Статистика', rows: [['Амбасадор', 'Днів відпрацьовано', 'Пропусків', 'Вихідних', 'Годин', 'Зупинок', 'Відстань, км', 'Фото', 'Аудіо'],
+    ...people.map(p => [p.name, p.worked, p.missed, p.off, +((p.workedMs || 0) / 3600000).toFixed(2), p.stops, +((p.distanceM || 0) / 1000).toFixed(2), p.photos, p.audio])] });
   el.innerHTML = `
+    ${xlBtn('stats')}
     <p class="muted small">${esc(fmtDate(r.from, { day: 'numeric', month: 'long' }))} – ${esc(fmtDate(r.to, { day: 'numeric', month: 'long' }))}</p>
     ${totalTiles(r.totals)}
     <h2>${esc(t('byDays'))}</h2>
@@ -628,10 +655,21 @@ async function renderLogins() {
   bindShell();
   const box = $('#lg');
   await loader('listLogins', { limit: 300 }, box, rows => {
-    box.innerHTML = `<div class="table-wrap"><table class="tbl"><thead><tr><th>${icon('clock')}</th><th></th><th>${esc(t('email'))}</th><th>${esc(t('fullName'))}</th><th>${esc(t('city'))}</th><th>${esc(t('device'))}</th></tr></thead>
+    exportData.logins = () => ({ name: 'Входи', sheet: 'Входи', rows: [['Час', 'Подія', 'Пошта', 'ПІБ', 'Місто', 'Тип пошти', 'Пристрій'],
+      ...rows.map(r => [new Date(r.at).toLocaleString(), t('ev_' + r.event), r.email, r.fullName || r.googleName || '', r.city || '', r.corporate ? t('corporate') : t('personal'), r.device || ''])] });
+    box.innerHTML = `${xlBtn('logins')}<div class="table-wrap"><table class="tbl"><thead><tr><th>${icon('clock')}</th><th></th><th>${esc(t('email'))}</th><th>${esc(t('fullName'))}</th><th>${esc(t('city'))}</th><th>${esc(t('device'))}</th></tr></thead>
       <tbody>${rows.map(r => `<tr><td>${esc(new Date(r.at).toLocaleString())}</td><td>${esc(t('ev_' + r.event))}</td><td>${esc(r.email)}<br><span class="muted small">${esc(r.corporate ? t('corporate') : t('personal'))}</span></td>
         <td>${esc(r.fullName || r.googleName)}</td><td>${esc(r.city)}</td><td class="small">${esc(r.device)}</td></tr>`).join('')}</tbody></table></div>`;
   })(false);
+}
+
+// ---------- школи ----------
+async function renderSchools() {
+  const city = getCity();
+  rootEl.innerHTML = shell(`<h1>${esc(t('schools'))}${city ? ' · ' + esc(city) : ''}</h1><div id="sch-box"></div>`, 'schools');
+  bindShell();
+  if (!city) { $('#sch-box').innerHTML = dash; return; }
+  mountSchools($('#sch-box'), { city, canDelete: isAdmin(), canImport: isAdmin(), onStop: null });
 }
 
 // ---------- маршрутизація ----------
@@ -645,6 +683,7 @@ function draw() {
   const a = h.match(/^#\/amb\/([^/]+)(?:\/(\d{4}-\d{2}-\d{2}))?$/);
   if (a) return a[2] ? renderDay(a[2], decodeURIComponent(a[1])) : renderPerson(decodeURIComponent(a[1]));
   if (h === '#/stats') return renderStats();
+  if (h === '#/schools') return renderSchools();
   if (h === '#/users' && (isAdmin() || isViewer())) return renderUsers();
   if (isAdmin()) {
     if (h === '#/holidays') return renderHolidays();
