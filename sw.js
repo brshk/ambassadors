@@ -1,5 +1,5 @@
 // Service worker: оболонка застосунку працює без інтернету.
-const VERSION = 'amb-v27';
+const VERSION = 'amb-v28';
 const SHELL = [
   './', 'index.html', 'config.js', 'manifest.webmanifest', 'css/styles.css',
   'js/server-core.js', 'js/app.js', 'js/amb.js', 'js/admin.js', 'js/api.js', 'js/queue.js', 'js/util.js', 'js/i18n.js', 'js/demo.js', 'js/icons.js', 'js/map.js', 'js/geo.js', 'js/install.js', 'js/pocket.js', 'js/support.js', 'js/schools.js', 'js/xlsx.js', 'js/awards.js',

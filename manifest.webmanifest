@@ -1,6 +1,6 @@
 {
-  "name": "Амбасадори",
-  "short_name": "Амбасадори",
+  "name": "STEP IT Academy Ambassadors",
+  "short_name": "STEP Ambassadors",
   "description": "Облік змін, маршрутів і візитів амбасадорів до шкіл",
   "start_url": "./",
   "scope": "./",
