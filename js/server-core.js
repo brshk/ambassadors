@@ -172,7 +172,7 @@ var AppCore = (function () {
     dayOff: 'Вихідний', dayOffCancel: 'Вихідний скасовано',
     gpsGranted: 'Дозвіл на геодані надано', gpsDenied: 'Дозвіл на геодані відхилено', install: 'Застосунок встановлено на телефон',
     userSaved: 'Адмін: змінено користувача', holidaySaved: 'Адмін: неробочий період', holidayDeleted: 'Адмін: видалено неробочий період',
-    dayStatus: 'Статус дня змінено', schoolAdded: 'Школу додано', schoolSaved: 'Школу змінено', schoolDeleted: 'Школу видалено', schoolImported: 'Імпорт шкіл', settingsSaved: 'Адмін: змінено налаштування', invited: 'Надіслано запрошення', cityAsked: 'Запит на зміну міста'
+    dayStatus: 'Статус дня змінено', dayProof: 'Докази до виправленого дня', schoolAdded: 'Школу додано', schoolSaved: 'Школу змінено', schoolDeleted: 'Школу видалено', schoolImported: 'Імпорт шкіл', settingsSaved: 'Адмін: змінено налаштування', invited: 'Надіслано запрошення', cityAsked: 'Запит на зміну міста'
   };
   var PAUSE_NAMES = { alert: 'Повітряна тривога', personal: 'Особисті справи', tech: 'Технічна проблема', other: 'Інше' };
   var STATUS_NAMES = { worked: 'Відпрацював', active: 'На зміні', dayoff: 'Вихідний', holiday: 'Неробочий період', missed: 'Пропуск', none: '' };
@@ -535,7 +535,12 @@ var AppCore = (function () {
 
   function getFile(ctx, p, u) {
     var f = ctx.get('files', clean(p.id, 64)); if (!f) throw AppError('not_found');
-    var src = f.stopId ? ctx.get('stops', f.stopId) : ctx.get('shifts', f.shiftId); if (!src) throw AppError('not_found');
+    var src;
+    if (String(f.shiftId).indexOf('proof:') === 0) {
+      var pe = String(f.shiftId).slice(6).split('|')[0], po = ctx.get('users', pe);
+      src = po ? { email: po.email, city: po.city } : null;
+    } else src = f.stopId ? ctx.get('stops', f.stopId) : ctx.get('shifts', f.shiftId);
+    if (!src) throw AppError('not_found');
     if (src.email !== u.email) {
       if (u.role === 'ambassador') throw AppError('forbidden');
       var owner = ctx.get('users', src.email);
@@ -779,6 +784,7 @@ var AppCore = (function () {
         st.stopList = stops;
         st.canEdit = canSee(ctx, u, pu);
         st.shiftFiles = endRows.filter(function (f) { return ids.indexOf(f.shiftId) >= 0; }).map(fileView);
+        st.proofFiles = ctx.where('files', 'shiftId', ['proof:' + k]).map(fileView);
         return st;
       })
     };
@@ -1049,6 +1055,23 @@ var AppCore = (function () {
     return true;
   }
 
+  /** Докази до виправленого дня: фото чи відео, зберігаються як файли дня. */
+  function saveProofs(ctx, u, date, key, proofs) {
+    proofs.forEach(function (f) {
+      var id = clean(f.id, 64) || ctx.env.uuid();
+      if (ctx.get('files', id)) return;
+      var video = f.kind === 'video';
+      var mime = clean(f.mime, 80) || (video ? 'video/mp4' : 'image/jpeg');
+      var ext = clean(f.name, 120).split('.').pop();
+      if (!ext || ext.length > 5) ext = video ? 'mp4' : 'jpg';
+      var fileName = (date + ' доказ ' + (video ? 'відео' : 'фото') + ' ' + id.slice(0, 4) + '.' + ext).replace(/[\\\/:*?"<>|]/g, '_');
+      var driveId = ctx.env.saveFile({ path: [u.city, date, displayName(u)], name: fileName, mime: mime, base64: f.data });
+      ctx.put('files', { id: id, stopId: '', shiftId: 'proof:' + key, kind: video ? 'video' : 'photo', name: fileName, mime: mime,
+        size: Math.round(String(f.data).length * 3 / 4), driveId: driveId, createdAt: ctx.nowIso() });
+    });
+    journal(ctx, 'dayProof', u, { details: date + ': доказів ' + proofs.length });
+  }
+
   function setDayStatus(ctx, p, u) {
     if (!isYmd(p.date)) throw AppError('bad_request', 'date');
     var self = u.role === 'ambassador';
@@ -1062,6 +1085,13 @@ var AppCore = (function () {
       if (oldOv && oldOv.by !== u.email) throw AppError('forbidden');
       if (p.status && ['worked', 'dayoff'].indexOf(p.status) < 0) throw AppError('bad_request', 'status');
       if (p.status && !note) throw AppError('bad_request', 'note');
+      // «Працював(ла)» за минулий день — лише з доказом (фото чи відео); вихідний без нього
+      if (p.status === 'worked') {
+        var proofs = (Array.isArray(p.proofs) ? p.proofs : []).filter(function (f) { return f && f.data; }).slice(0, 6);
+        if (!proofs.length) throw AppError('bad_request', 'proof');
+        proofs.forEach(function (f) { if (Math.round(String(f.data).length * 3 / 4) > 30 * 1024 * 1024) throw AppError('too_large'); });
+        saveProofs(ctx, u, p.date, key, proofs);
+      }
     }
     if (!p.status) {
       if (ctx.get('overrides', key)) ctx.del('overrides', key);

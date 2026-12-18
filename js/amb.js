@@ -2,7 +2,7 @@
 import { t } from './i18n.js';
 import { call, peek } from './api.js';
 import { enqueue, stats, onQueueChange, setShiftResultHandler } from './queue.js';
-import { $, $$, esc, uuid, ymd, hm, fmtDur, fmtDist, fmtDate, haversine, toast, modal, confirmDialog, errText, compressImage, statusChip, flagChips, weekday, addDays } from './util.js';
+import { $, $$, esc, uuid, ymd, hm, fmtDur, fmtDist, fmtDate, haversine, toast, modal, confirmDialog, errText, compressImage, blobToBase64, statusChip, flagChips, weekday, addDays } from './util.js';
 import { header, bindHeader, openMenu, state, rerender } from './app.js';
 import { icon } from './icons.js';
 import { geoCard, bindGeoCard, getPosition, setFix, showHelp } from './geo.js';
@@ -689,16 +689,39 @@ function dayFixBtn(d, p) {
 function fixDay(date, cancel, done) {
   const send = async body => { try { await call('setDayStatus', { date, ...body }); toast(t('dayFixSaved')); done(); } catch (e) { toast(errText(e), 'bad'); } };
   if (cancel) return send({ status: '' });
+  const proofs = [];
   const m = modal({
     title: `${t('dayFixTitle')}: ${fmtDate(date)}`,
     body: `<div class="field"><label class="check"><input type="radio" name="df" value="worked" checked> ${esc(t('dayFixWorked'))}</label>
       <label class="check"><input type="radio" name="df" value="dayoff"> ${esc(t('dayFixOff'))}</label></div>
-      <div class="field"><label for="df-note">${esc(t('dayFixNote'))}</label><textarea id="df-note" rows="3" maxlength="300" placeholder="${esc(t('dayFixNotePh'))}"></textarea></div>`,
+      <div class="field"><label for="df-note">${esc(t('dayFixNote'))}</label><textarea id="df-note" rows="3" maxlength="300" placeholder="${esc(t('dayFixNotePh'))}"></textarea></div>
+      <div class="field" id="df-proof"><label>${esc(t('dayFixProof'))}</label>
+        <p class="small muted">${esc(t('dayFixProofHint'))}</p>
+        <div class="thumbs" id="df-list"></div>
+        <label class="btn soft"><input type="file" accept="image/*,video/*" multiple id="df-file" hidden>${icon('image')} ${esc(t('dayFixProofAdd'))}</label></div>`,
     actions: [{ label: t('cancel') }, { label: t('save'), kind: 'primary', onClick: () => {
       const note = $('#df-note', m.el).value.trim();
       if (!note) { toast(t('err_note'), 'bad'); return false; }
-      send({ status: $('[name="df"]:checked', m.el).value, note });
+      const status = $('[name="df"]:checked', m.el).value;
+      if (status === 'worked' && !proofs.length) { toast(t('err_proof'), 'bad'); return false; }
+      (async () => {
+        const list = [];
+        for (const f of proofs) list.push({ id: f.id, kind: f.kind, name: f.name, mime: f.mime, data: await blobToBase64(f.blob) });
+        send({ status, note, proofs: list });
+      })();
     } }]
+  });
+  const toggleProof = () => { $('#df-proof', m.el).hidden = $('[name="df"]:checked', m.el).value !== 'worked'; };
+  $$('[name="df"]', m.el).forEach(r => r.addEventListener('change', toggleProof));
+  const paintProofs = () => { $('#df-list', m.el).innerHTML = proofs.map(f => `<span class="chip">${icon(f.kind === 'video' ? 'play' : 'image')} ${esc(f.name)}</span>`).join(' '); };
+  $('#df-file', m.el).addEventListener('change', async e => {
+    for (const f of Array.from(e.target.files || [])) {
+      const video = f.type.startsWith('video/');
+      const blob = video ? f : await compressImage(f);
+      if (blob.size > 25 * 1024 * 1024) { toast(t('dayFixProofBig'), 'bad'); continue; }
+      if (proofs.length < 6) proofs.push({ id: uuid(), kind: video ? 'video' : 'photo', name: f.name || (video ? 'video' : 'photo'), mime: blob.type || f.type, blob });
+    }
+    e.target.value = ''; paintProofs();
   });
 }
 

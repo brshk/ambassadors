@@ -266,8 +266,9 @@ async function renderDay(date, email = '') {
 
 // спочатку галерея фото, під нею аудіозаписи
 function filesHtml(files) {
-  const photos = files.filter(f => f.kind === 'photo'), audio = files.filter(f => f.kind === 'audio');
+  const photos = files.filter(f => f.kind === 'photo'), videos = files.filter(f => f.kind === 'video'), audio = files.filter(f => f.kind === 'audio');
   return `${photos.length ? `<div class="files">${photos.map(f => `<button class="ph" data-file="${esc(f.id)}" data-kind="photo" title="${esc(f.name)}">${icon('camera')}</button>`).join('')}</div>` : ''}
+    ${videos.length ? `<div class="files">${videos.map(f => `<div class="vd" data-file="${esc(f.id)}" data-kind="video"><button class="btn small" data-watch>${icon('play')} ${esc(f.name)}</button> <span class="muted small">${fmtSize(f.size)}</span></div>`).join('')}</div>` : ''}
     ${audio.length ? `<div class="files">${audio.map(f => `<div class="au" data-file="${esc(f.id)}" data-kind="audio"><button class="btn small" data-listen>${icon('play')} ${esc(t('listen'))}</button> <span class="muted small">${fmtSize(f.size)}</span></div>`).join('')}</div>` : ''}`;
 }
 
@@ -293,6 +294,7 @@ function personBlock(p, i, r) {
         ${filesHtml(s.files)}
       </li>`).join('')}</ol>` : ''}
     ${p.shiftFiles?.length ? `<h3>${esc(t('endMedia'))}</h3>${filesHtml(p.shiftFiles)}` : ''}
+    ${p.proofFiles?.length ? `<h3>${esc(t('proofTitle'))}</h3>${filesHtml(p.proofFiles)}` : ''}
     ${p.canEdit ? `<div class="field inline"><label>${esc(t('changeStatus'))}</label>
       <select data-status-for="${esc(p.email)}">${opts.map(o => `<option value="${o}" ${(p.flags.includes('manual') ? p.status : '') === o ? 'selected' : ''}>${o ? esc(t('st_' + o)) : esc(t('autoStatus'))}</option>`).join('')}</select></div>` : ''}
   </section>`;
@@ -313,6 +315,11 @@ function bindDay(r) {
     try { const f = await fetchFile(b.dataset.file); b.innerHTML = `<img src="${f.url}" alt="">`; b.addEventListener('click', () => modal({ title: f.name, body: `<img class="full" src="${f.url}" alt=""><a class="btn ghost small" download="${esc(f.name)}" href="${f.url}">${icon('download')} ${esc(t('download'))}</a>`, wide: true })); }
     catch (e) { b.innerHTML = icon('alert'); b.title = errText(e); }
   });
+  $$('.vd[data-file] [data-watch]').forEach(b => b.addEventListener('click', async () => {
+    const box = b.closest('.vd'); b.disabled = true; b.textContent = '…';
+    try { const f = await fetchFile(box.dataset.file); box.innerHTML = `<video controls playsinline style="max-width:100%" src="${f.url}"></video><a class="small" download="${esc(f.name)}" href="${f.url}">${icon('download')} ${esc(t('download'))}</a>`; }
+    catch (e) { b.disabled = false; toast(errText(e), 'bad'); }
+  }));
   $$('.au[data-file] [data-listen]').forEach(b => b.addEventListener('click', async () => {
     const box = b.closest('.au'); b.disabled = true; b.textContent = '…';
     try { const f = await fetchFile(box.dataset.file); box.innerHTML = `<audio controls autoplay src="${f.url}"></audio><a class="small" download="${esc(f.name)}" href="${f.url}">${icon('download')} ${esc(t('download'))}</a>`; }
