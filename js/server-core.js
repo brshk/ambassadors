@@ -10,7 +10,7 @@ var AppCore = (function () {
   'use strict';
 
   var TABLES = {
-    users:     { sheet: 'Користувачі',      key: 'email', cols: ['email', 'fullName', 'googleName', 'city', 'role', 'cities', 'active', 'corporate', 'consentAt', 'lang', 'createdAt', 'createdBy', 'lastLoginAt', 'lastName', 'firstName', 'middleName', 'phone', 'requestedRole', 'cityRequest'] },
+    users:     { sheet: 'Користувачі',      key: 'email', cols: ['email', 'fullName', 'googleName', 'city', 'role', 'cities', 'active', 'corporate', 'consentAt', 'lang', 'createdAt', 'createdBy', 'lastLoginAt', 'lastName', 'firstName', 'middleName', 'phone', 'requestedRole', 'cityRequest', 'archivedAt', 'avatar'] },
     logins:    { sheet: 'Входи',            key: null,    cols: ['at', 'event', 'email', 'googleName', 'fullName', 'city', 'role', 'corporate', 'hd', 'device'] },
     sessions:  { sheet: 'Сесії',            key: 'token', cols: ['token', 'email', 'createdAt', 'lastSeenAt', 'device', 'revoked'] },
     shifts:    { sheet: 'Зміни',            key: 'id',    cols: ['id', 'email', 'city', 'date', 'startedAt', 'endedAt', 'pauses', 'distanceM', 'autoClosed', 'trackingGaps', 'lastPointAt', 'reminded', 'updatedAt'] },
@@ -113,7 +113,7 @@ var AppCore = (function () {
       chief: u.email === SUPERS[0],
       email: u.email, fullName: u.fullName, lastName: u.lastName || '', firstName: u.firstName || '', middleName: u.middleName || '', phone: u.phone || '', googleName: u.googleName, name: displayName(u), city: u.city, role: isSuper ? 'superadmin' : u.role,
       cities: J(u.cities, []), active: truthy(u.active), corporate: truthy(u.corporate), consent: !!u.consentAt,
-      lang: u.lang || '', createdAt: u.createdAt, lastLoginAt: u.lastLoginAt, requestedRole: u.requestedRole || '', cityRequest: J(u.cityRequest, null)
+      lang: u.lang || '', createdAt: u.createdAt, lastLoginAt: u.lastLoginAt, requestedRole: u.requestedRole || '', cityRequest: J(u.cityRequest, null), archived: !!u.archivedAt, avatar: u.avatar || ''
     };
   }
   function needsProfile(u) { return !u.lastName || !u.firstName || !u.middleName || !u.city || (u.role === 'ambassador' && !u.requestedRole && !u.consentAt); }
@@ -172,7 +172,7 @@ var AppCore = (function () {
     dayOff: 'Вихідний', dayOffCancel: 'Вихідний скасовано',
     gpsGranted: 'Дозвіл на геодані надано', gpsDenied: 'Дозвіл на геодані відхилено', install: 'Застосунок встановлено на телефон',
     userSaved: 'Адмін: змінено користувача', holidaySaved: 'Адмін: неробочий період', holidayDeleted: 'Адмін: видалено неробочий період',
-    dayStatus: 'Статус дня змінено', dayProof: 'Докази до виправленого дня', schoolAdded: 'Школу додано', schoolSaved: 'Школу змінено', schoolDeleted: 'Школу видалено', schoolImported: 'Імпорт шкіл', settingsSaved: 'Адмін: змінено налаштування', invited: 'Надіслано запрошення', cityAsked: 'Запит на зміну міста'
+    dayStatus: 'Статус дня змінено', dayProof: 'Докази до виправленого дня', userArchived: 'Користувача відправлено в архів', userRestored: 'Користувача повернуто з архіву', userDeleted: 'Користувача видалено', schoolAdded: 'Школу додано', schoolSaved: 'Школу змінено', schoolDeleted: 'Школу видалено', schoolImported: 'Імпорт шкіл', settingsSaved: 'Адмін: змінено налаштування', invited: 'Надіслано запрошення', cityAsked: 'Запит на зміну міста'
   };
   var PAUSE_NAMES = { alert: 'Повітряна тривога', personal: 'Особисті справи', tech: 'Технічна проблема', other: 'Інше' };
   var STATUS_NAMES = { worked: 'Відпрацював', active: 'На зміні', dayoff: 'Вихідний', holiday: 'Неробочий період', missed: 'Пропуск', none: '' };
@@ -385,6 +385,14 @@ var AppCore = (function () {
     ctx.put('users', nu);
     logEvent(ctx, 'profile', nu, {}, req.device);
     return { user: publicUser(nu), needsProfile: needsProfile(nu) };
+  }
+
+  /** Своє фото: квадрат до 160 пікселів у JPEG. Порожнє значення прибирає фото. */
+  function setAvatar(ctx, p, u) {
+    var v = p.avatar === undefined || p.avatar === null ? '' : String(p.avatar);
+    if (v && (v.length > 30000 || !/^data:image\/jpeg;base64,[A-Za-z0-9+\/=]+$/.test(v))) throw AppError('bad_request', 'avatar');
+    var nu = JSON.parse(JSON.stringify(u)); nu.avatar = v; ctx.put('users', nu);
+    return { avatar: v };
   }
 
   function setLang(ctx, p, u) {
@@ -966,6 +974,7 @@ var AppCore = (function () {
     applyPerson(nu, p);
     nu.city = city; nu.role = 'ambassador'; nu.requestedRole = ''; nu.cities = [];
     nu.active = p.active === false ? '' : '1';
+    if (truthy(nu.active)) nu.archivedAt = '';
     ctx.put('users', nu);
     if (!truthy(nu.active)) revokeSessions(ctx, email);
     journal(ctx, 'userSaved', u, { details: email + ', амбасадор, ' + city + (truthy(nu.active) ? '' : ', деактивовано') });
@@ -1005,6 +1014,7 @@ var AppCore = (function () {
     nu.cities = (Array.isArray(p.cities) ? p.cities : []).filter(function (c) { return cities.indexOf(c) >= 0; });
     nu.active = p.active === false ? '' : '1';
     if (isSuperEmail(ctx, email)) { nu.role = 'superadmin'; nu.active = '1'; }
+    if (truthy(nu.active)) nu.archivedAt = '';
     ctx.put('users', nu);
     if (!truthy(nu.active)) revokeSessions(ctx, email);
     journal(ctx, 'userSaved', u, { details: email + ', роль: ' + nu.role + (truthy(nu.active) ? '' : ', деактивовано') });
@@ -1013,6 +1023,33 @@ var AppCore = (function () {
       journal(ctx, 'userSaved', u, { details: 'пошту змінено: ' + email + ' → ' + newEmail });
     }
     return publicUser(nu);
+  }
+
+  /** Кого можна відправити в архів чи видалити: адміністратор — будь-кого, крім головних; директор і маркетолог — амбасадорів своїх міст. */
+  function manageTarget(ctx, p, u) {
+    if (!isViewer(u) && !isAdmin(u)) throw AppError('forbidden');
+    var email = cleanEmail(p.email), ex = email && ctx.get('users', email);
+    if (!ex) throw AppError('not_found');
+    if (email === u.email || isSuperEmail(ctx, email)) throw AppError('self_edit');
+    if (ex.role === 'superadmin' && u.role !== 'superadmin') throw AppError('forbidden');
+    if (isViewer(u) && !ownAmbassador(ctx, u, ex)) throw AppError('forbidden');
+    return ex;
+  }
+  function archiveUser(ctx, p, u) {
+    var ex = manageTarget(ctx, p, u), nu = JSON.parse(JSON.stringify(ex));
+    if (p.archive === false) { nu.archivedAt = ''; nu.active = '1'; }
+    else { nu.archivedAt = ctx.nowIso(); nu.active = ''; }
+    ctx.put('users', nu);
+    if (p.archive !== false) revokeSessions(ctx, nu.email);
+    journal(ctx, p.archive === false ? 'userRestored' : 'userArchived', u, { details: nu.email });
+    return publicUser(nu);
+  }
+  function deleteUser(ctx, p, u) {
+    var ex = manageTarget(ctx, p, u);
+    ctx.all('sessions').filter(function (s) { return s.email === ex.email; }).forEach(function (s) { ctx.del('sessions', s.token); });
+    ctx.del('users', ex.email);
+    journal(ctx, 'userDeleted', u, { details: ex.email + (ex.fullName ? ' (' + ex.fullName + ')' : '') });
+    return true;
   }
 
   var APP_URL = 'https://itstep-ambassadors.vercel.app/';
@@ -1301,6 +1338,7 @@ var AppCore = (function () {
     bootstrap:    { incomplete: true, fn: bootstrap },
     saveProfile:  { incomplete: true, fn: saveProfile },
     setLang:      { incomplete: true, fn: setLang },
+    setAvatar:    { fn: setAvatar },
     clientEvent:  { incomplete: true, fn: clientEvent },
     logout:       { incomplete: true, fn: logout },
     syncShift:    { role: 'ambassador', fn: syncShift },
@@ -1321,6 +1359,8 @@ var AppCore = (function () {
     decideCity:   { admin: true, fn: decideCity },
     requestCity:  { fn: requestCity },
     saveUser:     { fn: saveUser },
+    archiveUser:  { fn: archiveUser },
+    deleteUser:   { fn: deleteUser },
     saveHoliday:  { admin: true, fn: saveHoliday },
     deleteHoliday:{ admin: true, fn: deleteHoliday },
     setDayStatus: { fn: setDayStatus },

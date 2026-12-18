@@ -139,3 +139,23 @@ export function deviceLabel() {
 
 // другий і наступні повні адміністратори підписані просто «Адміністратор»
 export const roleKey = u => 'role_' + (u.role === 'superadmin' && u.chief === false ? 'admin' : u.role);
+
+/** Своє фото або веселий аватар із пошти: той самий тварина й колір щоразу. */
+const AV_ICONS = ['🦊', '🐼', '🐸', '🦁', '🐯', '🐨', '🐙', '🦄', '🐧', '🦉', '🐳', '🐝', '🦋', '🐢', '🦖', '🐰', '🐻', '🦔', '🐬', '🦜', '🐞', '🦦', '🐲', '🦩'];
+export function avatarHtml(u, cls = '') {
+  if (u && u.avatar) return `<span class="av ${cls}"><img src="${esc(u.avatar)}" alt=""></span>`;
+  let h = 7; const s = String((u && u.email) || (u && u.name) || '?');
+  for (let i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) >>> 0;
+  const hue = h % 360, ic = AV_ICONS[(h >>> 8) % AV_ICONS.length];
+  return `<span class="av gen ${cls}" style="background:linear-gradient(135deg,hsl(${hue} 85% 70%),hsl(${(hue + 50) % 360} 80% 58%))"><i>${ic}</i></span>`;
+}
+
+/** Обрізає фото до квадрата 160×160 і повертає data:image/jpeg. */
+export async function avatarFromFile(file) {
+  const bmp = await createImageBitmap(file);
+  const side = Math.min(bmp.width, bmp.height), N = 160;
+  const c = document.createElement('canvas'); c.width = c.height = N;
+  c.getContext('2d').drawImage(bmp, (bmp.width - side) / 2, (bmp.height - side) / 2, side, side, 0, 0, N, N);
+  bmp.close && bmp.close();
+  return c.toDataURL('image/jpeg', 0.8);
+}

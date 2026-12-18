@@ -1,6 +1,6 @@
 import { t, getLang, setLang } from './i18n.js';
 import { call, DEMO, getToken, setToken, setAuthLostHandler, demoReset } from './api.js';
-import { $, esc, toast, errText, modal, ymd, roleKey, confirmDialog } from './util.js';
+import { $, esc, toast, errText, modal, ymd, roleKey, confirmDialog, avatarHtml, avatarFromFile } from './util.js';
 import { onQueueChange, stats, kick, clearAll, failedInfo, retryFailed } from './queue.js';
 import { seedDemo, DEMO_USERS } from './demo.js';
 import { supportFooter } from './support.js';
@@ -69,7 +69,7 @@ export function header(extra = '') {
   ${DEMO ? `<div class="demo-bar">${esc(t('demoBanner'))}</div>` : ''}
   ${OLD_ADDRESS ? `<div class="alert bad">${esc(t('movedSoon'))}</div>` : ''}
   <header class="topbar">
-    <button class="avatar" id="menu-btn" aria-label="${esc(t('navProfile'))}">${esc(initials(u))}</button>
+    <button class="avatar" id="menu-btn" aria-label="${esc(t('navProfile'))}">${avatarHtml(u)}</button>
     <div class="who">
       <div class="who-name">${esc(u?.firstName ? u.firstName + ' ' + u.lastName : u?.name || '')}</div>
       <div class="who-sub">${esc(t(u ? roleKey(u) : 'role_ambassador'))}${u?.city && u.role === 'ambassador' ? ' · ' + esc(u.city) : ''}</div>
@@ -83,7 +83,8 @@ export function openMenu(rerender) {
   const u = state.boot?.user;
   const m = modal({
     title: u?.name || '',
-    body: `<p class="muted">${esc(u?.email || '')}${u?.phone ? '<br>' + esc(u.phone) : ''}</p>
+    body: `<div class="me-photo">${avatarHtml(u, 'lg')}<div class="row gap wrap"><button class="btn soft small" id="av-pick">${esc(t(u?.avatar ? 'avatarChange' : 'avatarAdd'))}</button>${u?.avatar ? `<button class="btn ghost small" id="av-del">${esc(t('avatarRemove'))}</button>` : ''}</div><input type="file" id="av-file" accept="image/*" hidden><p class="muted small">${esc(t('avatarHint'))}</p></div>
+      <p class="muted">${esc(u?.email || '')}${u?.phone ? '<br>' + esc(u.phone) : ''}</p>
       <div class="field"><label>${esc(t('language'))}</label>${langSwitch()}</div>
       <button class="btn soft wide" id="edit-me">${icon('edit')} ${esc(t('editProfile'))}</button>
       ${installCard()}
@@ -94,6 +95,17 @@ export function openMenu(rerender) {
   });
   bindInstall();
   bindLang(m.el, () => { m.close(); rerender(); });
+  const saveAv = async v => {
+    try { await call('setAvatar', { avatar: v }); state.boot.user.avatar = v; toast(t(v ? 'avatarDone' : 'avatarGone')); m.close(); rerender(); }
+    catch (e) { toast(errText(e), 'bad'); }
+  };
+  m.el.querySelector('#av-pick').addEventListener('click', () => m.el.querySelector('#av-file').click());
+  m.el.querySelector('#av-file').addEventListener('change', async e => {
+    const f = e.target.files[0]; if (!f) return;
+    let v = ''; try { v = await avatarFromFile(f); } catch (x) { return toast(t('avatarBad'), 'bad'); }
+    saveAv(v);
+  });
+  m.el.querySelector('#av-del')?.addEventListener('click', () => saveAv(''));
   m.el.querySelector('#edit-me').addEventListener('click', () => { m.close(); renderProfile(); });
   m.el.querySelector('#demo-reset')?.addEventListener('click', async () => {
     demoReset(); await clearAll(); localStorage.removeItem('shift'); setToken(''); location.hash = ''; location.reload();

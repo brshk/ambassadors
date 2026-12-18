@@ -2,7 +2,7 @@
 // Маркетолог тільки переглядає; директор ще й редагує анкети амбасадорів.
 import { t } from './i18n.js';
 import { call, peek } from './api.js';
-import { $, $$, esc, ymd, hm, addDays, fmtDate, fmtDur, fmtDist, fmtSize, toast, modal, confirmDialog, errText, statusChip, flagChips, base64ToBlob, roleKey } from './util.js';
+import { $, $$, esc, ymd, hm, addDays, fmtDate, fmtDur, fmtDist, fmtSize, toast, modal, confirmDialog, errText, statusChip, flagChips, base64ToBlob, roleKey, avatarHtml } from './util.js';
 import { header, bindHeader, state, rerender } from './app.js';
 import { icon } from './icons.js';
 import { loadLeaflet } from './map.js';
@@ -361,17 +361,20 @@ async function drawMap(r) {
 }
 
 // ---------- користувачі ----------
+let usersArchive = false;
 async function renderUsers() {
   rootEl.innerHTML = shell(`<div class="row between"><h1>${esc(t(isViewer() ? 'ambassadors' : 'users'))}</h1>${canAdd() ? `<button class="btn primary small" id="add-user">${icon('plus')} ${esc(t(isViewer() ? 'addAmbassador' : 'addUser'))}</button>` : ''}</div><div id="users"><div class="spinner"></div></div>`, 'users');
   bindShell();
   $('#add-user')?.addEventListener('click', () => editUser(null, renderUsers));
   const box = $('#users');
-  await loader('listUsers', {}, box, list => {
+  await loader('listUsers', {}, box, all => {
+    const archivedCount = all.filter(x => x.archived).length;
+    const list = all.filter(x => !!x.archived === usersArchive);
     exportData.users = () => ({ name: 'Користувачі', sheet: 'Користувачі', rows: [['ПІБ', 'Пошта', 'Телефон', 'Роль', 'Місто', 'Активний', 'Останній вхід'],
       ...list.map(u => [u.fullName || u.googleName || '', u.email, u.phone || '', t(roleKey(u)), u.role === 'director' || u.role === 'marketer' ? (u.cities || []).join(', ') : u.city || '', u.active ? 'Так' : 'Ні', u.lastLoginAt || ''])] });
     const requests = isAdmin() ? list.filter(u => u.requestedRole && u.active) : [];
     const moves = isAdmin() ? list.filter(u => u.cityRequest && u.active && ['director', 'marketer'].includes(u.role)) : [];
-    box.innerHTML = `${xlBtn('users')}${moves.length ? `<section class="requests"><h2>${esc(t('cityRequestsTitle'))}</h2><ul class="user-list">${moves.map(u => `
+    box.innerHTML = `${xlBtn('users')}${archivedCount || usersArchive ? `<button class="btn ghost small" id="arc-toggle">${esc(usersArchive ? t('hideArchive') : t('showArchive', { n: archivedCount }))}</button>` : ''}${moves.length ? `<section class="requests"><h2>${esc(t('cityRequestsTitle'))}</h2><ul class="user-list">${moves.map(u => `
       <li class="card">
         <b>${esc(u.fullName || u.name)}</b> <span class="chip role-${u.role}">${esc(t('role_' + u.role))}</span>
         <div class="muted small">${esc(u.email)}</div>
@@ -387,14 +390,15 @@ async function renderUsers() {
           <button class="btn ghost small" data-decide="" data-who="${esc(u.email)}">${esc(t('reject'))}</button></div>
       </li>`).join('')}</ul></section>` : ''}<ul class="user-list">${list.map(u => `
       <li class="card user ${u.active ? '' : 'off'}" data-email="${esc(u.email)}">
-        <div class="row between"><b>${esc(u.fullName || u.googleName || '—')}</b><span class="chip role-${u.role}">${esc(u.requestedRole ? t('awaiting') : t(roleKey(u)))}</span></div>
+        <div class="row between"><span class="row user-head">${avatarHtml(u, 'sm')}<b>${esc(u.fullName || u.googleName || '—')}</b></span><span class="chip role-${u.role}">${esc(u.requestedRole ? t('awaiting') : t(roleKey(u)))}</span></div>
         <div class="muted small">${esc(u.email)} · ${esc(u.corporate ? t('corporate') : t('personal'))}</div>
         ${u.phone ? `<div class="small"><a href="tel:${esc(u.phone)}">${esc(u.phone)}</a></div>` : ''}
         ${u.googleName ? `<div class="muted small">Google: ${esc(u.googleName)}</div>` : ''}
         <div class="small">${u.role === 'director' || u.role === 'marketer' ? esc(u.cities.join(', ') || '—') : u.role === 'ambassador' ? esc(u.city || '—') : esc(t('allCities'))}
-          ${u.active ? '' : ` · <b class="bad-text">${esc(t('inactive'))}</b>`}</div>
+          ${u.archived ? ` · <b class="bad-text">${esc(t('inArchive'))}</b>` : u.active ? '' : ` · <b class="bad-text">${esc(t('inactive'))}</b>`}</div>
         <div class="muted small">${esc(t('lastLogin'))}: ${u.lastLoginAt ? new Date(u.lastLoginAt).toLocaleString() : esc(t('never'))}</div>
       </li>`).join('')}</ul>${list.length ? '' : `<div class="alert muted">${esc(t('noAmbassadors'))}</div>`}`;
+    $('#arc-toggle')?.addEventListener('click', () => { usersArchive = !usersArchive; renderUsers(); });
     $$('[data-city]').forEach(b => b.addEventListener('click', async () => {
       const who = list.find(x => x.email === b.dataset.who), approve = !!b.dataset.city, rq = who.cityRequest;
       if (!await confirmDialog(t(approve ? 'approveAsk' : 'rejectAsk'), `${who.fullName || who.name} · ${t(rq.type === 'add' ? 'cityReqAdd' : 'cityReqChange', { city: rq.city })}`, t(approve ? 'approve' : 'reject'), t('cancel'), approve ? 'primary' : 'danger')) return;
@@ -427,6 +431,7 @@ function editUser(u, done) {
   const text = (name, extra = '') => `<div class="field"><label>${esc(t(name))}</label><input name="${name}" value="${esc(val[name])}" ${extra}></div>`;
   // директор і маркетолог обирають місто лише новій людині
   const cityField = `<select name="city" ${dir ? 'required' : ''} ${dir && !isNew ? 'disabled' : ''}><option value="">—</option>${cities.map(c => `<option ${c === u.city || (dir && cities.length === 1) ? 'selected' : ''}>${esc(c)}</option>`).join('')}</select>`;
+  const canManage = !isNew && u.email !== boot.user.email && u.role !== 'superadmin' && !u.chief && (isAdmin() || (dir && u.role === 'ambassador'));
   const m = modal({
     title: isNew ? t(dir ? 'addAmbassador' : 'addUser') : t('editUser'),
     body: `<form id="uf">
@@ -437,12 +442,23 @@ function editUser(u, done) {
       <div class="field" data-for="ambassador"><label>${esc(t('city'))}</label>${cityField}</div>
       <div class="field" data-for="director marketer"><label>${esc(t('directorCities'))}</label><div class="checks">${cities.map(c => `<label class="check"><input type="checkbox" name="cities" value="${esc(c)}" ${u.cities.includes(c) ? 'checked' : ''}> ${esc(c)}</label>`).join('')}</div></div>
       <label class="check"><input type="checkbox" name="active" ${u.active ? 'checked' : ''}> ${esc(t('active'))}</label>
-    </form>`,
+    </form>
+    ${canManage ? `<div class="row gap wrap" style="margin-top:12px"><button type="button" class="btn soft small" id="u-arc">${esc(t(u.archived ? 'fromArchive' : 'toArchive'))}</button><button type="button" class="btn ghost small bad-text" id="u-del">${icon('trash')} ${esc(t('deleteUser'))}</button></div>` : ''}`,
     actions: [{ label: t('cancel') }, { label: t('save'), kind: 'primary', onClick: () => { submit(); return false; } }]
   });
   const form = $('#uf', m.el);
   const sync = () => { const r = form.role.value; $$('[data-for]', form).forEach(x => { x.hidden = !x.dataset.for.split(' ').includes(r); }); };
   form.role.addEventListener('change', sync); sync();
+  const who = `${u.fullName || u.name || ''} · ${u.email}`;
+  $('#u-arc', m.el)?.addEventListener('click', async () => {
+    const back = !!u.archived;
+    if (!await confirmDialog(t(back ? 'restoreAsk' : 'archiveAsk'), back ? who : `${who}\n${t('archiveAskText')}`, t(back ? 'fromArchive' : 'toArchive'), t('cancel'), 'primary')) return;
+    try { await call('archiveUser', { email: u.email, archive: back ? false : true }); m.close(); toast(t(back ? 'userRestoredToast' : 'userArchivedToast')); done(u.email); } catch (e) { toast(errText(e), 'bad'); }
+  });
+  $('#u-del', m.el)?.addEventListener('click', async () => {
+    if (!await confirmDialog(t('deleteAsk'), `${who}\n${t('deleteAskText')}`, t('deleteUser'), t('cancel'), 'danger')) return;
+    try { await call('deleteUser', { email: u.email }); m.close(); toast(t('userDeletedToast')); location.hash = '#/users'; if (done === renderUsers) done(); } catch (e) { toast(errText(e), 'bad'); }
+  });
   async function submit() {
     const f = new FormData(form);
     const typed = String(f.get('email')).trim().toLowerCase();
@@ -526,7 +542,7 @@ async function renderPerson(email) {
     const days = r.days.filter(d => !['weekend', 'none', 'future'].includes(d.status) || d.startedAt || d.stops);
     el.innerHTML = `
       <section class="card">
-        <div class="row between"><h1>${esc(u.fullName || u.name)}</h1><span class="row gap">${canAdd() && u.active ? `<button class="btn ghost small" id="p-invite">${esc(t('invite'))}</button>` : ''}${r.canEdit ? `<button class="btn soft small" id="p-edit">${icon('edit')} ${esc(t('edit'))}</button>` : ''}</span></div>
+        <div class="row between"><span class="row user-head">${avatarHtml(u, 'sm')}<h1>${esc(u.fullName || u.name)}</h1></span><span class="row gap">${canAdd() && u.active ? `<button class="btn ghost small" id="p-invite">${esc(t('invite'))}</button>` : ''}${r.canEdit ? `<button class="btn soft small" id="p-edit">${icon('edit')} ${esc(t('edit'))}</button>` : ''}</span></div>
         <div class="muted small">${esc(u.email)} · ${esc(u.corporate ? t('corporate') : t('personal'))}</div>
         <div class="small">${esc(u.city || '—')}${u.phone ? ` · <a href="tel:${esc(u.phone)}">${esc(u.phone)}</a>` : ''}${u.active ? '' : ` · <b class="bad-text">${esc(t('inactive'))}</b>`}</div>
       </section>
