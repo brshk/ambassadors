@@ -1,6 +1,6 @@
 const DICT = {
   uk: {
-    appName: 'Амбасадори',
+    appName: 'STEP IT Academy Ambassadors',
     tagline: 'Облік змін, маршрутів і візитів до шкіл',
     signInGoogle: 'Увійдіть через Google: корпоративну пошту або особистий акаунт.',
     googleNotConfigured: 'Вхід через Google ще не налаштовано (немає Client ID).',
@@ -357,7 +357,7 @@ const DICT = {
     ins_android4t: 'Підтвердіть «Встановити»', ins_android4: 'Значок з’явиться серед ваших застосунків.'
   },
   ru: {
-    appName: 'Амбассадоры',
+    appName: 'STEP IT Academy Ambassadors',
     tagline: 'Учёт смен, маршрутов и визитов в школы',
     signInGoogle: 'Войдите через Google: корпоративной почтой или личным аккаунтом.',
     googleNotConfigured: 'Вход через Google ещё не настроен (нет Client ID).',
