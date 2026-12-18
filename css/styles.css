@@ -596,3 +596,26 @@ ul + .btn, ol + .btn, .day-list + .btn, .user-list + .btn, .table-wrap + .btn, .
 .card > .btn.small, .day-card > .btn.small { align-self: flex-start; }
 main > * + .btn.small, .screen > * + .btn.small, div:not([class]) > * + .btn.small { margin-top: 16px; }
 main > .btn.small + .btn.small, .screen > .btn.small + .btn.small, div:not([class]) > .btn.small + .btn.small { margin-top: 12px; }
+.row.between + .table-wrap, .row.between + .day-list, .row.between + .user-list, .row.between + .map { margin-top: 12px; }
+.badges + .field { margin-top: 22px; }
+.field + .card, .field + .table-wrap { margin-top: 16px; }
+.check { margin: 6px 0; }
+.check + .field, .check + label, .check + .btn, .field + .check { margin-top: 14px; }
+.tabs { padding-bottom: 6px; margin-top: 10px; }
+form > .btn:not(.small), .card > form > .btn { margin-top: 8px; }
+.btn.small { white-space: nowrap; }
+.row.between { gap: 10px; }
+.row.between:has(> h1) { flex-wrap: wrap; }
+.row.between:has(> h1) > .btn { margin: 0 0 6px; }
+.user-head { flex: 1; min-width: 0; gap: 10px; }
+.user-head b { min-width: 0; overflow-wrap: anywhere; }
+.user > .row.between { align-items: flex-start; flex-wrap: wrap; }
+.user .chip { white-space: normal; flex: none; max-width: 100%; }
+.user > div { margin-top: 4px; }
+.user-head { flex: 1 1 210px; }
+.user-head b { overflow-wrap: break-word; }
+.modal { padding-top: 0; }
+.modal-head { top: 0; z-index: 3; padding: 14px 0 10px; margin-bottom: 4px; }
+.modal-head h2 { margin: 0; }
+.modal-actions { margin-top: 22px; gap: 10px; }
+.modal-actions .btn, .modal-actions .btn + .btn { margin: 0 !important; }
