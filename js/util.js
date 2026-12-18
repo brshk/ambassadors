@@ -209,7 +209,7 @@ export async function avatarFromFile(file) {
 // ---------- тема: авто (як у системі), світла, темна ----------
 export function getTheme() { const v = localStorage.getItem('theme'); return v === 'light' || v === 'dark' ? v : 'auto'; }
 export function applyTheme() {
-  const m = getTheme(), root = document.documentElement, col = { light: '#f4f4f0', dark: '#0d0e13' };
+  const m = getTheme(), root = document.documentElement, col = { light: '#eceffb', dark: '#090a12' };
   if (m === 'auto') delete root.dataset.theme; else root.dataset.theme = m;
   document.querySelectorAll('meta[name="theme-color"]').forEach(el => {
     if (!el.dataset.orig) el.dataset.orig = el.getAttribute('content');

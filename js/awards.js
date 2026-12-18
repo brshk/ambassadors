@@ -11,6 +11,28 @@ const fmt = n => (+n || 0).toLocaleString(getLang() === 'ru' ? 'ru-RU' : 'uk-UA'
 const levelName = n => t('lvl' + Math.min(12, Math.max(1, n)));
 const bar = (pct, cls = '') => `<div class="pbar ${cls}"><i style="width:${Math.max(0, Math.min(100, Math.round(pct)))}%"></i></div>`;
 
+
+const TIER = [ // [світла, середня, темна] для обідка; колір іконки
+  ['#5b6080', '#3a3e58', '#262940', '#8a8fab'],
+  ['#ffd2a1', '#d98a4a', '#8f4a1c', '#ffcf9f'],
+  ['#ffffff', '#c3cadb', '#7b849d', '#e8ecf6'],
+  ['#fff1a8', '#f2b81c', '#b57a05', '#ffe27a'],
+  ['#b7f3ff', '#8f8bff', '#e07bf0', '#d6f8ff']];
+let medalN = 0;
+/** Медаль-шестикутник: обідок із градієнтом за рівнем, темна грань, відблиск, іконка всередині. */
+function medal(tier, ic) {
+  const c = TIER[tier] || TIER[0], id = 'm' + (++medalN);
+  return `<span class="medal t${tier}"><svg viewBox="0 0 100 108" aria-hidden="true">
+    <defs><linearGradient id="${id}r" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="${c[0]}"/><stop offset=".5" stop-color="${c[1]}"/><stop offset="1" stop-color="${c[2]}"/></linearGradient>
+    <linearGradient id="${id}f" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="${tier ? '#2a2e54' : '#2a2d42'}"/><stop offset="1" stop-color="${tier ? '#0f1126' : '#161828'}"/></linearGradient>
+    <linearGradient id="${id}s" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#fff" stop-opacity=".55"/><stop offset=".45" stop-color="#fff" stop-opacity="0"/></linearGradient></defs>
+    <path d="M50 3 92 27v50L50 101 8 77V27z" fill="url(#${id}r)" stroke-linejoin="round" stroke="${c[2]}" stroke-width="1.5"/>
+    <path d="M50 12 84 31.500v41L50 92 16 72.500v-41z" fill="url(#${id}f)"/>
+    <path d="M50 12 84 31.500v41L50 92 16 72.500v-41z" fill="none" stroke="${c[0]}" stroke-opacity=".55" stroke-width="1"/>
+    <path d="M50 3 92 27v50L50 101 8 77V27z" fill="url(#${id}s)"/>
+  </svg><span class="mi" style="color:${c[3]}">${icon(ic)}</span></span>`;
+}
+
 export function confetti() {
   if (matchMedia('(prefers-reduced-motion: reduce)').matches) return;
   const box = document.createElement('div'); box.className = 'confetti';
@@ -25,7 +47,7 @@ function checkLevelUp(d) {
   localStorage.setItem(key, String(d.level.n));
   if (!prev || d.level.n <= prev) return;
   confetti();
-  modal({ title: t('levelUp'), body: `<div class="center-text"><div class="big-ic">${icon('trophy')}</div><h2>${esc(levelName(d.level.n))}</h2><p class="muted">${esc(t('levelUpText', { name: levelName(d.level.n) }))}</p></div>`, actions: [{ label: t('great') }] });
+  modal({ title: t('levelUp'), body: `<div class="center-text"><div class="big-ic">${medal(Math.min(4, Math.ceil(d.level.n / 3)), 'trophy')}</div><h2>${esc(levelName(d.level.n))}</h2><p class="muted">${esc(t('levelUpText', { name: levelName(d.level.n) }))}</p></div>`, actions: [{ label: t('great') }] });
 }
 
 function hero(d) {
@@ -38,7 +60,7 @@ function hero(d) {
       <span class="achip cup" title="${esc(t('cupsHint'))}">${icon('trophy')} ${esc(t('cupsGold', { n: d.cups.gold }))}</span>
       <span class="achip">${icon('medal')} ${esc(t('cupsPodium', { n: d.cups.podium }))}</span></div>` : '';
   return `<section class="card award-hero">
-    <div class="row top">${avatarHtml(state.boot?.user, 'lg')}<div><div class="lvl-n">${esc(t('levelN', { n: L.n }))}</div><h2 class="lvl-name">${esc(levelName(L.n))}</h2></div></div>
+    <div class="row top"><span class="hero-av">${avatarHtml(state.boot?.user, 'lg')}<em>${L.n}</em></span><div><div class="lvl-n">${esc(t('levelN', { n: L.n }))}</div><h2 class="lvl-name">${esc(levelName(L.n))}</h2></div></div>
     <div class="pts"><b>${fmt(d.points)}</b> ${esc(t('pts'))}</div>${bar(pct, 'lime')}
     <p class="muted small">${esc(L.next ? t('toNext', { n: fmt(L.next - d.points), name: levelName(L.n + 1) }) : t('maxLevel'))}</p>${chips}
     <p class="muted small">${esc(t(d.kind === 'amb' ? 'howPoints' : 'howPointsLead'))}</p></section>`;
@@ -76,11 +98,13 @@ function quests(d) {
 }
 
 function badges(d) {
-  return `<h2>${esc(t('badges'))}</h2><div class="badges">${d.badges.map(b => {
+  const got = d.badges.filter(b => b.tier).length;
+  return `<h2>${esc(t('badges'))} <span class="muted small">${got} / ${d.badges.length}</span></h2><div class="badges">${d.badges.map(b => {
     const next = b.tiers[b.tier], prev = b.tier ? b.tiers[b.tier - 1] : 0;
     const info = next === undefined ? t('badgeMax', { v: fmt(b.value) }) : t('badgeNext', { v: fmt(b.value), n: fmt(next) });
-    return `<div class="badge t${b.tier}"><span class="bi">${icon(BADGE_ICON[b.id] || 'star')}</span><b>${esc(t('b_' + b.id))}</b>
-      <span class="tl">${esc(b.tier ? t('tier' + b.tier) : t('locked'))}</span>${next === undefined ? bar(100) : bar((b.value - prev) / (next - prev) * 100)}<small>${esc(info)}</small></div>`;
+    const pips = [1, 2, 3, 4].map(i => `<i class="${i <= b.tier ? 'on' : ''}"></i>`).join('');
+    return `<div class="badge t${b.tier}">${medal(b.tier, BADGE_ICON[b.id] || 'star')}<b>${esc(t('b_' + b.id))}</b>
+      <span class="pips" aria-hidden="true">${pips}</span><span class="tl">${esc(b.tier ? t('tier' + b.tier) : t('locked'))}</span>${next === undefined ? '' : bar((b.value - prev) / (next - prev) * 100)}<small>${esc(info)}</small></div>`;
   }).join('')}</div>`;
 }
 
@@ -121,7 +145,7 @@ export async function awardMini(el) {
   if (!el) return;
   const paint = d => {
     const L = d.level, pct = L.next ? (d.points - L.from) / (L.next - L.from) * 100 : 100;
-    el.innerHTML = `<a class="card award-mini" href="#/awards"><span class="bi">${icon('trophy')}</span><span class="mid"><b>${esc(levelName(L.n))} · ${fmt(d.points)} ${esc(t('pts'))}</b>${bar(pct, 'lime')}</span>
+    el.innerHTML = `<a class="card award-mini" href="#/awards">${medal(Math.min(4, Math.ceil(L.n / 3)), 'trophy')}<span class="mid"><b>${esc(levelName(L.n))} · ${fmt(d.points)} ${esc(t('pts'))}</b>${bar(pct, 'lime')}</span>
       <span class="achip hot" title="${esc(t('streakKeep'))}">${icon('flame')} ${d.streak.cur}</span></a>${d.streak.cur > 0 && !d.quests[0].done ? `<p class="muted small center-text">${esc(t('streakKeep'))}: ${d.streak.cur}</p>` : ''}`;
   };
   const old = peek('achievements', {});
