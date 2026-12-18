@@ -18,6 +18,8 @@ var AppCore = (function () {
     stops:     { sheet: 'Зупинки',          key: 'id',    cols: ['id', 'shiftId', 'email', 'city', 'date', 'name', 'arrivedAt', 'leftAt', 'lat', 'lng', 'updatedAt', 'photos', 'audio', 'comment', 'classes', 'schoolId'] },
     schools:   { sheet: 'Школи',           key: 'id',    cols: ['id', 'city', 'name', 'district', 'address', 'grades', 'classCount', 'format', 'shifts', 'ways', 'cooperate', 'refusal', 'contacts', 'vacations', 'note', 'active', 'createdBy', 'createdAt', 'updatedBy', 'updatedAt'],
       titles: ['ID', 'Місто', 'Школа', 'Район', 'Адреса', 'Класи (від–до)', 'Кількість класів', 'Формат навчання', 'Зміни', 'Як співпрацюємо', 'Співпрацюємо', 'Причина відмови', 'Контакти', 'Канікули', 'Примітка', 'Активна', 'Створив', 'Створено', 'Змінив', 'Змінено'] },
+    archive:   { sheet: 'Архів візитів',   key: 'id',    cols: ['id', 'city', 'date', 'rawDate', 'time', 'schoolId', 'schoolName', 'event', 'result', 'link', 'classes', 'ambassador', 'importedAt'],
+      titles: ['ID', 'Місто', 'Дата', 'Дата (як було)', 'Час', 'ID школи', 'Школа', 'Захід', 'Результат візиту', 'Посилання', 'Класів', 'Амбасадор', 'Імпортовано'] },
     files:     { sheet: 'Файли',            key: 'id',    cols: ['id', 'stopId', 'kind', 'name', 'mime', 'size', 'driveId', 'createdAt', 'shiftId'] },
     daysOff:   { sheet: 'Вихідні',          key: 'key',   cols: ['key', 'email', 'date', 'reason', 'at'] },
     holidays:  { sheet: 'Неробочі періоди', key: 'id',    cols: ['id', 'from', 'to', 'title', 'cities', 'createdBy'] },
@@ -1098,6 +1100,10 @@ var AppCore = (function () {
       var s = (st.schoolId && byId[st.schoolId]) || byName[st.city + '|' + normName(st.name)];
       if (s) (res[s.id] = res[s.id] || []).push(st);
     });
+    ctx.all('archive').forEach(function (a) {
+      var s = (a.schoolId && byId[a.schoolId]) || null;
+      if (s) (res[s.id] = res[s.id] || []).push({ id: a.id, date: a.date, arrivedAt: a.date ? a.date + 'T00:00:00' : '', comment: a.result, classes: a.classes, archive: true, ambassador: a.ambassador, link: a.link, event: a.event });
+    });
     return res;
   }
   function schoolView(s, stops, today) {
@@ -1122,7 +1128,8 @@ var AppCore = (function () {
     if (!s || !truthy(s.active)) throw AppError('not_found');
     assertCity(ctx, u, s.city);
     var st = schoolStops(ctx, [s])[s.id] || [];
-    var visits = st.sort(function (a, b) { return a.arrivedAt < b.arrivedAt ? 1 : -1; }).slice(0, 40).map(function (x) {
+    var visits = st.sort(function (a, b) { return (a.arrivedAt || '') < (b.arrivedAt || '') ? 1 : -1; }).slice(0, 60).map(function (x) {
+      if (x.archive) return { id: x.id, date: x.date, at: x.arrivedAt, who: x.ambassador || '', comment: x.comment || '', classes: x.classes === '' || isNaN(parseInt(x.classes, 10)) ? null : parseInt(x.classes, 10), archive: true, link: x.link || '', event: x.event || '' };
       var who = ctx.get('users', x.email);
       return { id: x.id, date: x.date, at: x.arrivedAt, who: who ? displayName(who) : x.email, comment: x.comment || '', classes: x.classes === '' ? null : +x.classes };
     });
@@ -1189,6 +1196,42 @@ var AppCore = (function () {
     });
     journal(ctx, 'schoolImported', u, { details: city + ': додано ' + added + ', оновлено ' + updated });
     return { added: added, updated: updated };
+  }
+
+  /** Імпорт візитів зі старих таблиць (архів). Повторний імпорт не дублює записи. */
+  function importArchive(ctx, p, u) {
+    var city = clean(p.city, 80); assertCity(ctx, u, city);
+    var rows = Array.isArray(p.rows) ? p.rows.slice(0, 600) : [], added = 0, skipped = 0, linked = 0;
+    var schools = ctx.all('schools').filter(function (x) { return x.city === city && truthy(x.active); });
+    var byName = {}; schools.forEach(function (x) { byName[normName(x.name)] = x; });
+    var seen = {}; ctx.all('archive').forEach(function (a) { if (a.city === city) seen[a.id] = 1; });
+    function hash(str) { var h = 5381; for (var i = 0; i < str.length; i++) h = ((h * 33) ^ str.charCodeAt(i)) >>> 0; return h.toString(36); }
+    function findSchool(name) {
+      var n = normName(name); if (!n) return null;
+      if (byName[n]) return byName[n];
+      var nums = n.match(/\d+/g); if (!nums || nums.length !== 1) return null;
+      var hit = schools.filter(function (x) { return (normName(x.name).match(/\d+/g) || []).indexOf(nums[0]) >= 0; });
+      return hit.length === 1 ? hit[0] : null;
+    }
+    rows.forEach(function (r) {
+      var school = clean(r && r.school, 200), result = clean(r && r.result, 3000), date = isYmd(r && r.date) ? r.date : '';
+      if (!result && !school && !clean(r && r.event, 200)) { skipped++; return; }
+      var id = 'a' + hash([city, date, clean(r.rawDate, 40), school, result.slice(0, 120), clean(r.ambassador, 100)].join('|'));
+      if (seen[id]) { skipped++; return; }
+      var sc = findSchool(school); if (sc) linked++;
+      ctx.put('archive', { id: id, city: city, date: date, rawDate: clean(r.rawDate, 40), time: clean(r.time, 40), schoolId: sc ? sc.id : '', schoolName: school,
+        event: clean(r.event, 200), result: result, link: clean(r.link, 400), classes: clean(r.classes, 80), ambassador: clean(r.ambassador, 100), importedAt: ctx.nowIso() });
+      seen[id] = 1; added++;
+    });
+    journal(ctx, 'archiveImported', u, { details: city + ': додано ' + added + ', пропущено ' + skipped });
+    return { added: added, skipped: skipped, linked: linked };
+  }
+  function listArchive(ctx, p, u) {
+    if (u.role === 'ambassador') throw AppError('forbidden');
+    var city = clean(p.city, 80); assertCity(ctx, u, city);
+    return ctx.all('archive').filter(function (a) { return a.city === city; })
+      .sort(function (a, b) { return (a.date || '') < (b.date || '') ? 1 : -1; })
+      .map(function (a) { return { id: a.id, date: a.date, rawDate: a.rawDate, time: a.time, schoolId: a.schoolId, school: a.schoolName, event: a.event, result: a.result, link: a.link, classes: a.classes, ambassador: a.ambassador }; });
   }
 
   function getSettings(ctx) {
@@ -1259,9 +1302,11 @@ var AppCore = (function () {
     getSchool:    { fn: getSchool },
     saveSchool:   { fn: saveSchool },
     deleteSchool: { admin: true, fn: deleteSchool },
-    importSchools:{ admin: true, fn: importSchools }
+    importSchools:{ admin: true, fn: importSchools },
+    importArchive:{ admin: true, fn: importArchive },
+    listArchive:  { fn: listArchive }
   };
-  var READ_ONLY = ['bootstrap', 'feed', 'day', 'overview', 'cityStats', 'person', 'getFile', 'listHolidays', 'listUsers', 'getSettings', 'listLogins', 'listSchools', 'getSchool'];
+  var READ_ONLY = ['bootstrap', 'feed', 'day', 'overview', 'cityStats', 'person', 'getFile', 'listHolidays', 'listUsers', 'getSettings', 'listLogins', 'listSchools', 'getSchool', 'listArchive'];
 
   function handleRequest(req, env) {
     try {

@@ -669,7 +669,7 @@ async function renderSchools() {
   rootEl.innerHTML = shell(`<h1>${esc(t('schools'))}${city ? ' · ' + esc(city) : ''}</h1><div id="sch-box"></div>`, 'schools');
   bindShell();
   if (!city) { $('#sch-box').innerHTML = dash; return; }
-  mountSchools($('#sch-box'), { city, canDelete: isAdmin(), canImport: isAdmin(), onStop: null });
+  mountSchools($('#sch-box'), { city, canDelete: isAdmin(), canImport: isAdmin(), canArchive: true, onStop: null });
 }
 
 // ---------- маршрутизація ----------

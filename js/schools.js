@@ -81,7 +81,7 @@ export function mountSchools(box, opts) {
   }
   function visitsHtml() {
     if (!st.visits.length) return `<p class="muted small">${esc(t('schoolNoVisits'))}</p>`;
-    return `<ul class="sch-visits">${st.visits.map(v => `<li><div class="row between"><b>${esc(fmtDate(v.date, { day: 'numeric', month: 'short', year: 'numeric' }))}</b><span class="muted small">${esc(v.who)}${v.classes != null ? ' · ' + esc(t('stopClassesShort', { n: v.classes })) : ''}</span></div>${v.comment ? `<p class="small pre">${esc(v.comment)}</p>` : ''}</li>`).join('')}</ul>`;
+    return `<ul class="sch-visits">${st.visits.map(v => `<li><div class="row between"><b>${v.date ? esc(fmtDate(v.date, { day: 'numeric', month: 'short', year: 'numeric' })) : '—'}</b><span class="muted small">${v.archive ? `<span class="chip">${esc(t('archiveTag'))}</span> ` : ''}${esc(v.who)}${v.classes != null ? ' · ' + esc(t('stopClassesShort', { n: v.classes })) : ''}</span></div>${v.event ? `<p class="small muted">${esc(v.event)}</p>` : ''}${v.comment ? `<p class="small pre">${esc(v.comment)}</p>` : ''}${v.link && /^https?:/.test(v.link) ? `<a class="small" href="${esc(v.link)}" target="_blank" rel="noopener">${esc(v.link.length > 50 ? v.link.slice(0, 50) + '…' : v.link)}</a>` : ''}</li>`).join('')}</ul>`;
   }
 
   function paint() {
@@ -94,6 +94,7 @@ export function mountSchools(box, opts) {
         <div class="row wrap gap sch-top">
           <button class="btn primary small" id="sch-add">${icon('plus')} ${esc(t('schoolAdd'))}</button>
           <button class="btn soft small" id="sch-xl">${icon('download')} ${esc(t('exportXlsx'))}</button>
+          ${opts.canArchive ? `<button class="btn soft small" id="sch-arc">${icon('sheet')} ${esc(t('archiveBtn'))}</button>` : ''}
           ${opts.canImport ? `<button class="btn soft small" id="sch-imp">${icon('sheet')} ${esc(t('importSchools'))}</button>` : ''}
         </div>
         <div id="sch-ul">${listHtml()}</div>
@@ -121,6 +122,7 @@ export function mountSchools(box, opts) {
     $('#sch-f', box).addEventListener('change', e => { st.filter = e.target.value; repaintList(); });
     $('#sch-add', box).addEventListener('click', () => editSchool(null, city || opts.city, async s => { await reload(); select(s.id); }));
     $('#sch-xl', box).addEventListener('click', () => downloadXlsx(`Школи ${city || ''}`.trim(), schoolsRows(filtered()), 'Школи'));
+    $('#sch-arc', box)?.addEventListener('click', () => archiveDialog(city || opts.city));
     $('#sch-imp', box)?.addEventListener('click', () => importDialog(city, reload));
     bindItems();
     $('#sch-back', box)?.addEventListener('click', () => { st.sel = ''; st.visits = null; paint(); });
@@ -188,6 +190,20 @@ export function editSchool(s, city, done) {
       m.close(); toast(t('schoolSavedMsg')); done && done(saved);
     } catch (e) { toast(errText(e), 'bad'); }
   }
+}
+
+// ---------- архів візитів зі старих таблиць ----------
+export async function archiveDialog(city) {
+  const m = modal({ title: t('archiveTitle') + ' · ' + city, wide: true, body: '<div class="spinner"></div>' });
+  try {
+    const rows = await call('listArchive', { city });
+    const body = $('.modal-body', m.el) || m.el;
+    const html = rows.length ? `<div class="row wrap gap"><button class="btn soft small" id="arc-xl">${icon('download')} ${esc(t('exportXlsx'))}</button></div>
+      <ul class="sch-visits">${rows.map(v => `<li><div class="row between"><b>${esc(v.date ? fmtDate(v.date, { day: 'numeric', month: 'short', year: 'numeric' }) : v.rawDate || '—')}</b><span class="muted small">${esc(v.ambassador)}${v.classes ? ' · ' + esc(v.classes) : ''}</span></div>
+        <p class="small"><b>${esc(v.school || t('archiveNoSchool'))}</b>${v.event ? ' · ' + esc(v.event) : ''}</p>${v.result ? `<p class="small pre">${esc(v.result)}</p>` : ''}${v.link && /^https?:/.test(v.link) ? `<a class="small" href="${esc(v.link)}" target="_blank" rel="noopener">${esc(v.link.slice(0, 50))}</a>` : ''}</li>`).join('')}</ul>` : `<p class="muted">${esc(t('archiveEmpty'))}</p>`;
+    body.innerHTML = html;
+    $('#arc-xl', m.el)?.addEventListener('click', () => downloadXlsx(`Архів візитів ${city}`, [['Дата', 'Школа', 'Захід', 'Результат', 'Класів', 'Амбасадор', 'Посилання'], ...rows.map(v => [v.date || v.rawDate, v.school, v.event, v.result, v.classes, v.ambassador, v.link])], 'Архів'));
+  } catch (e) { toast(errText(e), 'bad'); m.close(); }
 }
 
 // ---------- швидке додавання канікул ----------
