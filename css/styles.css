@@ -128,7 +128,7 @@ input:focus, select:focus, textarea:focus { outline: 0; border-color: var(--prim
 /* bottom nav */
 .bottom-nav {
   position: fixed; z-index: 700; left: 50%; transform: translateX(-50%); bottom: calc(12px + env(safe-area-inset-bottom));
-  width: min(440px, calc(100% - 32px)); display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px; padding: 6px;
+  width: min(480px, calc(100% - 32px)); display: grid; grid-template-columns: repeat(4, 1fr); gap: 4px; padding: 6px;
   background: var(--ink); border-radius: 24px; box-shadow: 0 14px 34px -10px rgba(0,0,0,.45);
 }
 .bottom-nav a, .bottom-nav button { display: flex; flex-direction: column; align-items: center; gap: 2px; padding: 8px 4px; border: 0; background: none; border-radius: 18px; color: #a6a9b6; font: inherit; font-size: .74rem; font-weight: 600; text-decoration: none; cursor: pointer; }
@@ -356,3 +356,57 @@ img.full { max-width: 100%; border-radius: 12px; display: block; margin-bottom: 
 .support a { display: inline-flex; align-items: center; gap: 6px; min-height: 40px; padding: 0 14px; border: 1px solid rgba(128,128,128,.3); border-radius: 999px; color: inherit; text-decoration: none; font-size: .9rem; font-weight: 600; }
 
 .stop-comment { margin: 4px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+
+.pause-note { margin: 12px 0; }
+
+/* ===== каталог шкіл ===== */
+.chip.ok { background: var(--ok-soft); color: var(--ok); }
+.chip.warn { background: var(--warn-soft); color: var(--warn); }
+.chip.bad { background: var(--bad-soft); color: var(--bad); }
+.pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+.grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+ul.plain { list-style: none; margin: 0; padding: 0; }
+.schools { display: block; }
+.sch-tools { display: grid; grid-template-columns: 1fr auto; gap: 8px; margin-bottom: 8px; }
+.sch-top { margin-bottom: 10px; }
+.sch-items { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+.sch-item { width: 100%; text-align: left; display: flex; flex-direction: column; gap: 3px; padding: 12px 14px; border: 1px solid var(--line); border-radius: var(--radius-s); background: var(--surface); color: inherit; font: inherit; cursor: pointer; }
+.sch-item.on { border-color: var(--lime); box-shadow: 0 0 0 2px var(--lime) inset; }
+.sch-name { font-weight: 700; }
+.sch-tags { margin-top: 2px; }
+.sch-empty { display: none; text-align: center; padding: 40px 10px; }
+.sch-body h2 { margin: 6px 0; }
+.sch-body h3 { margin: 18px 0 6px; }
+.sch-row { display: grid; grid-template-columns: 130px 1fr; gap: 10px; padding: 6px 0; border-bottom: 1px solid var(--line); }
+.sch-contacts, .sch-visits { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+.sch-contacts li { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.sch-visits li { padding: 10px 12px; border: 1px solid var(--line); border-radius: var(--radius-s); }
+.sch-actions { margin: 16px 0 4px; }
+.schools.has-card .sch-list { display: none; }
+.schools:not(.has-card) .sch-card { display: none; }
+.sf .field { margin-bottom: 10px; }
+.sf-contact, .sf-vac { display: grid; grid-template-columns: 1fr 1fr 1fr auto; gap: 6px; margin-bottom: 6px; align-items: center; }
+.sf-vac { grid-template-columns: 1.4fr 1fr 1fr auto; }
+.pick { display: flex; flex-direction: column; gap: 8px; }
+.pk-list { display: flex; flex-direction: column; gap: 6px; max-height: 46dvh; overflow: auto; }
+.school-info { margin-top: 8px; padding: 10px 12px; border-radius: var(--radius-s); background: var(--surface-2); display: flex; flex-direction: column; gap: 4px; align-items: flex-start; }
+#pick-school { margin-bottom: 8px; }
+@media (max-width: 560px) {
+  .sf-contact { grid-template-columns: 1fr 1fr; }
+  .sf-contact button, .sf-vac button { justify-self: end; }
+  .sf-vac { grid-template-columns: 1fr 1fr; }
+  .sf-vac input[data-k="title"] { grid-column: 1 / -1; }
+  .sch-row { grid-template-columns: 1fr; gap: 0; }
+}
+@media (min-width: 1024px) {
+  .schools { display: grid; grid-template-columns: minmax(300px, 2fr) minmax(0, 3fr); gap: 20px; align-items: start; }
+  .schools.has-card .sch-list, .schools:not(.has-card) .sch-card { display: block; }
+  .schools:not(.has-card) .sch-empty { display: block; }
+  .sch-list { position: sticky; top: 76px; max-height: calc(100dvh - 100px); overflow: auto; padding-right: 4px; }
+  .sch-back { display: none; }
+  .sch-card .sch-empty { display: block; }
+  /* амбасадор на комп'ютері: меню зліва, робочий екран по центру */
+  .bottom-nav { left: 24px; top: 96px; bottom: auto; transform: none; width: 100px; grid-template-columns: 1fr; }
+  .screen.with-nav { max-width: 760px; margin: 0 auto; padding-bottom: 32px; }
+  .screen.with-nav.wide-screen { max-width: 1280px; padding-left: 150px; padding-right: 24px; }
+}
