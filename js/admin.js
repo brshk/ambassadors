@@ -437,7 +437,9 @@ function editUser(u, done) {
     body: `<form id="uf">
       <div class="field"><label>${esc(t('email'))}</label><input name="email" type="email" required value="${esc(u.email)}" ${isNew || canMove ? '' : 'readonly'}>
         ${canMove ? `<p class="muted small">${esc(t('moveEmailHint'))}</p>` : ''}</div>
-      ${text('lastName')}${text('firstName')}${text('middleName')}${text('phone', 'type="tel"')}
+      ${text('lastName')}${text('firstName')}${text('middleName')}
+      <div class="field"><label>${esc(t('gender'))}</label><select name="gender"><option value="m" ${u.gender === 'm' ? 'selected' : ''}>${esc(t('genderM'))}</option><option value="f" ${u.gender === 'f' ? 'selected' : ''}>${esc(t('genderF'))}</option></select></div>
+      ${text('phone', 'type="tel"')}
       <div class="field" ${dir ? 'hidden' : ''}><label>${esc(t('role'))}</label><select name="role">${roles.map(r => `<option value="${r}" ${r === u.role ? 'selected' : ''}>${esc(t(r === u.role ? roleKey(u) : 'role_' + r))}</option>`).join('')}</select></div>
       <div class="field" data-for="ambassador"><label>${esc(t('city'))}</label>${cityField}</div>
       <div class="field" data-for="director marketer"><label>${esc(t('directorCities'))}</label><div class="checks">${cities.map(c => `<label class="check"><input type="checkbox" name="cities" value="${esc(c)}" ${u.cities.includes(c) ? 'checked' : ''}> ${esc(c)}</label>`).join('')}</div></div>
@@ -463,7 +465,7 @@ function editUser(u, done) {
     const f = new FormData(form);
     const typed = String(f.get('email')).trim().toLowerCase();
     const data = {
-      isNew, email: isNew ? typed : u.email, lastName: f.get('lastName'), firstName: f.get('firstName'), middleName: f.get('middleName'), phone: f.get('phone'),
+      isNew, email: isNew ? typed : u.email, lastName: f.get('lastName'), firstName: f.get('firstName'), middleName: f.get('middleName'), gender: f.get('gender'), phone: f.get('phone'),
       role: f.get('role'), city: dir && !isNew ? u.city : f.get('city'), cities: f.getAll('cities'), active: !!f.get('active')
     };
     if (canMove && typed !== u.email) {

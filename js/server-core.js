@@ -10,7 +10,7 @@ var AppCore = (function () {
   'use strict';
 
   var TABLES = {
-    users:     { sheet: 'Користувачі',      key: 'email', cols: ['email', 'fullName', 'googleName', 'city', 'role', 'cities', 'active', 'corporate', 'consentAt', 'lang', 'createdAt', 'createdBy', 'lastLoginAt', 'lastName', 'firstName', 'middleName', 'phone', 'requestedRole', 'cityRequest', 'archivedAt', 'avatar'] },
+    users:     { sheet: 'Користувачі',      key: 'email', cols: ['email', 'fullName', 'googleName', 'city', 'role', 'cities', 'active', 'corporate', 'consentAt', 'lang', 'createdAt', 'createdBy', 'lastLoginAt', 'lastName', 'firstName', 'middleName', 'phone', 'requestedRole', 'cityRequest', 'archivedAt', 'avatar', 'gender'] },
     logins:    { sheet: 'Входи',            key: null,    cols: ['at', 'event', 'email', 'googleName', 'fullName', 'city', 'role', 'corporate', 'hd', 'device'] },
     sessions:  { sheet: 'Сесії',            key: 'token', cols: ['token', 'email', 'createdAt', 'lastSeenAt', 'device', 'revoked'] },
     shifts:    { sheet: 'Зміни',            key: 'id',    cols: ['id', 'email', 'city', 'date', 'startedAt', 'endedAt', 'pauses', 'distanceM', 'autoClosed', 'trackingGaps', 'lastPointAt', 'reminded', 'updatedAt'] },
@@ -113,8 +113,15 @@ var AppCore = (function () {
       chief: u.email === SUPERS[0],
       email: u.email, fullName: u.fullName, lastName: u.lastName || '', firstName: u.firstName || '', middleName: u.middleName || '', phone: u.phone || '', googleName: u.googleName, name: displayName(u), city: u.city, role: isSuper ? 'superadmin' : u.role,
       cities: J(u.cities, []), active: truthy(u.active), corporate: truthy(u.corporate), consent: !!u.consentAt,
-      lang: u.lang || '', createdAt: u.createdAt, lastLoginAt: u.lastLoginAt, requestedRole: u.requestedRole || '', cityRequest: J(u.cityRequest, null), archived: !!u.archivedAt, avatar: u.avatar || ''
+      lang: u.lang || '', createdAt: u.createdAt, lastLoginAt: u.lastLoginAt, requestedRole: u.requestedRole || '', cityRequest: J(u.cityRequest, null), archived: !!u.archivedAt, avatar: u.avatar || '', gender: u.gender || guessGender(u.middleName)
     };
+  }
+  /** Стать для аватара: за по батькові, поки людина не вказала її сама. */
+  function guessGender(mid) {
+    var m = String(mid || '').trim().toLowerCase();
+    if (/(івна|ївна|овна|евна|ична|инична)$/.test(m)) return 'f';
+    if (/(ович|йович|евич|ич)$/.test(m)) return 'm';
+    return '';
   }
   function needsProfile(u) { return !u.lastName || !u.firstName || !u.middleName || !u.city || (u.role === 'ambassador' && !u.requestedRole && !u.consentAt); }
   function cleanName(v) {
@@ -379,6 +386,7 @@ var AppCore = (function () {
     nu.requestedRole = requested;
     nu.lastName = last; nu.firstName = first; nu.middleName = middle; nu.phone = phone;
     nu.fullName = last + ' ' + first + ' ' + middle;
+    if (p.gender === 'm' || p.gender === 'f') nu.gender = p.gender;
     nu.city = city;
     if (p.consent && !nu.consentAt) nu.consentAt = ctx.nowIso();
     if (p.lang === 'uk' || p.lang === 'ru') nu.lang = p.lang;
@@ -947,6 +955,7 @@ var AppCore = (function () {
     var rawPhone = clean(p.phone, 40), phone = cleanPhone(rawPhone);
     if (rawPhone && !phone) throw AppError('bad_request', 'phone');
     nu.phone = phone;
+    if (p.gender === 'm' || p.gender === 'f') nu.gender = p.gender;
     var full = [nu.lastName, nu.firstName, nu.middleName].filter(Boolean).join(' ');
     if (full) nu.fullName = full;
   }

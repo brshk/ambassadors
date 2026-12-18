@@ -345,6 +345,9 @@ function renderProfile(err = '', draft = null) {
       ${input('lastName', 'autocomplete="family-name" minlength="2" maxlength="60"')}
       ${input('firstName', 'autocomplete="given-name" minlength="2" maxlength="60"')}
       ${input('middleName', 'autocomplete="additional-name" minlength="2" maxlength="60"')}
+      <fieldset class="field role-pick"><legend>${esc(t('gender'))} *</legend>
+        <label class="check"><input type="radio" name="gender" value="m" required ${(v.gender || u.gender) === 'm' ? 'checked' : ''}> ${esc(t('genderM'))}</label>
+        <label class="check"><input type="radio" name="gender" value="f" ${(v.gender || u.gender) === 'f' ? 'checked' : ''}> ${esc(t('genderF'))}</label></fieldset>
       ${input('phone', `type="tel" autocomplete="tel" inputmode="tel" placeholder="${esc(t('phonePh'))}"`, false)}
       <div class="field"><label for="ct">${esc(t('city'))} *</label>
         <select id="ct" name="city" required ${locked ? 'disabled' : ''}><option value="">${esc(t('chooseCity'))}</option>
@@ -384,7 +387,7 @@ function renderProfile(err = '', draft = null) {
   $('#pf').addEventListener('submit', async ev => {
     ev.preventDefault();
     const f = new FormData(ev.target);
-    const data = { lastName: f.get('lastName'), firstName: f.get('firstName'), middleName: f.get('middleName'), phone: f.get('phone'), city: locked ? u.city : f.get('city') };
+    const data = { lastName: f.get('lastName'), firstName: f.get('firstName'), middleName: f.get('middleName'), phone: f.get('phone'), gender: f.get('gender') || '', city: locked ? u.city : f.get('city') };
     if (pickRole) data.role = f.get('role');
     try {
       const r = await call('saveProfile', { ...data, consent: amb && !isStaff() ? (u.consent || !!f.get('consent')) : false, lang: getLang() });
