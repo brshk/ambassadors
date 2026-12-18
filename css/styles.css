@@ -387,6 +387,7 @@ ul.plain { list-style: none; margin: 0; padding: 0; }
 .sf .field { margin-bottom: 10px; }
 .sf-contact, .sf-vac { display: grid; grid-template-columns: 1fr 1fr 1fr auto; gap: 6px; margin-bottom: 6px; align-items: center; }
 .sf-vac { grid-template-columns: 1.4fr 1fr 1fr auto; }
+.sf-vac textarea { grid-column: 1 / -1; }
 .pick { display: flex; flex-direction: column; gap: 8px; }
 .pk-list { display: flex; flex-direction: column; gap: 6px; max-height: 46dvh; overflow: auto; }
 .school-info { margin-top: 8px; padding: 10px 12px; border-radius: var(--radius-s); background: var(--surface-2); display: flex; flex-direction: column; gap: 4px; align-items: flex-start; }
