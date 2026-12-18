@@ -359,7 +359,7 @@ function renderProfile(err = '', draft = null) {
       <fieldset class="field role-pick"><legend>${esc(t('gender'))} *</legend>
         <label class="check"><input type="radio" name="gender" value="m" required ${(v.gender || u.gender) === 'm' ? 'checked' : ''}> ${esc(t('genderM'))}</label>
         <label class="check"><input type="radio" name="gender" value="f" ${(v.gender || u.gender) === 'f' ? 'checked' : ''}> ${esc(t('genderF'))}</label></fieldset>
-      ${input('phone', `type="tel" autocomplete="tel" inputmode="tel" placeholder="${esc(t('phonePh'))}"`, false)}
+      ${input('phone', `type="tel" autocomplete="tel" inputmode="tel" minlength="10" maxlength="20" placeholder="${esc(t('phonePh'))}"`)}
       <div class="field"><label for="ct">${esc(t('city'))} *</label>
         <select id="ct" name="city" required ${locked ? 'disabled' : ''}><option value="">${esc(t('chooseCity'))}</option>
         ${cityOptions.map(c => `<option ${c === (locked ? u.city : v.city) ? 'selected' : ''}>${esc(c)}</option>`).join('')}</select>
