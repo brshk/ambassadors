@@ -106,11 +106,12 @@ var AppCore = (function () {
   function isViewer(u) { return u && (u.role === 'director' || u.role === 'marketer'); }
   function canSee(ctx, u, t) { return isAdmin(u) || (isViewer(u) && ownAmbassador(ctx, u, t)); }
   function displayName(u) { return (u && (u.fullName || u.googleName || u.email)) || ''; }
+  var BOSSES = []; // пошти з позначкою «Бос» (права як у головних адміністраторів, крім назви)
   var SUPERS = []; // пошти з повними правами; перша в списку — головний адміністратор
   function publicUser(u) {
     var isSuper = SUPERS.indexOf(u.email) >= 0;
     return {
-      chief: u.email === SUPERS[0],
+      chief: u.email === SUPERS[0], boss: BOSSES.indexOf(u.email) >= 0,
       email: u.email, fullName: u.fullName, lastName: u.lastName || '', firstName: u.firstName || '', middleName: u.middleName || '', phone: u.phone || '', googleName: u.googleName, name: displayName(u), city: u.city, role: isSuper ? 'superadmin' : u.role,
       cities: J(u.cities, []), active: truthy(u.active), corporate: truthy(u.corporate), consent: !!u.consentAt,
       lang: u.lang || '', createdAt: u.createdAt, lastLoginAt: u.lastLoginAt, requestedRole: u.requestedRole || '', cityRequest: J(u.cityRequest, null), archived: !!u.archivedAt, avatar: u.avatar || '', gender: u.gender || guessGender(u.middleName)
@@ -179,7 +180,7 @@ var AppCore = (function () {
     dayOff: 'Вихідний', dayOffCancel: 'Вихідний скасовано',
     gpsGranted: 'Дозвіл на геодані надано', gpsDenied: 'Дозвіл на геодані відхилено', install: 'Застосунок встановлено на телефон',
     userSaved: 'Адмін: змінено користувача', holidaySaved: 'Адмін: неробочий період', holidayDeleted: 'Адмін: видалено неробочий період',
-    dayStatus: 'Статус дня змінено', dayProof: 'Докази до виправленого дня', userArchived: 'Користувача відправлено в архів', userRestored: 'Користувача повернуто з архіву', userDeleted: 'Користувача видалено', schoolAdded: 'Школу додано', schoolSaved: 'Школу змінено', schoolDeleted: 'Школу видалено', schoolImported: 'Імпорт шкіл', settingsSaved: 'Адмін: змінено налаштування', invited: 'Надіслано запрошення', cityAsked: 'Запит на зміну міста'
+    dayStatus: 'Статус дня змінено', dayProof: 'Докази до виправленого дня', userArchived: 'Користувача відправлено в архів', userRestored: 'Користувача повернуто з архіву', userDeleted: 'Користувача видалено', challengeSet: 'Виклик тижня встановлено', schoolAdded: 'Школу додано', schoolSaved: 'Школу змінено', schoolDeleted: 'Школу видалено', schoolImported: 'Імпорт шкіл', settingsSaved: 'Адмін: змінено налаштування', invited: 'Надіслано запрошення', cityAsked: 'Запит на зміну міста'
   };
   var PAUSE_NAMES = { alert: 'Повітряна тривога', personal: 'Особисті справи', tech: 'Технічна проблема', other: 'Інше' };
   var STATUS_NAMES = { worked: 'Відпрацював', active: 'На зміні', dayoff: 'Вихідний', holiday: 'Неробочий період', missed: 'Пропуск', none: '' };
@@ -1338,6 +1339,183 @@ var AppCore = (function () {
     return rows.slice(-n).reverse().map(function (r) { return { at: r.at, event: r.event, email: r.email, googleName: r.googleName, fullName: r.fullName, city: r.city, role: r.role, corporate: truthy(r.corporate), device: r.device }; });
   }
 
+  // ---------- гейміфікація: бали, рівні, бейджі, кубки ----------
+  var LEVEL_AT = [0, 40, 120, 260, 450, 700, 1000, 1400, 1900, 2500, 3200, 4000];
+  var AMB_BADGES = [
+    ['days', [1, 10, 30, 100]], ['streak', [3, 7, 14, 30]], ['stops', [5, 30, 100, 300]], ['km', [10, 50, 200, 500]],
+    ['hours', [10, 50, 150, 400]], ['photos', [10, 50, 150, 500]], ['audio', [5, 25, 75, 200]], ['schools', [3, 10, 25, 60]],
+    ['classes', [10, 50, 200, 600]], ['notes', [5, 30, 100, 300]], ['full', [5, 25, 75, 200]], ['team', [1, 4, 10, 25]]
+  ];
+  var LEAD_BADGES = [['users', [1, 5, 15, 30]], ['schoolsEdit', [3, 15, 50, 150]], ['fixes', [3, 15, 50, 150]], ['teamDays', [20, 100, 300, 800]], ['teamStops', [50, 300, 1000, 3000]], ['challenges', [1, 4, 10, 25]]];
+  var MONTH_GOAL = 15;
+
+  function levelInfo(pts) {
+    var i = 0; while (i + 1 < LEVEL_AT.length && pts >= LEVEL_AT[i + 1]) i++;
+    return { n: i + 1, from: LEVEL_AT[i], next: i + 1 < LEVEL_AT.length ? LEVEL_AT[i + 1] : null };
+  }
+  function tierOf(value, tiers) { var n = 0; tiers.forEach(function (x) { if (value >= x) n++; }); return n; }
+
+  /** Підсумки однієї людини за період (або за весь час, якщо from/to порожні). */
+  function ambTotals(shs, sts, media, nowMs, from, to) {
+    function inR(r) { return (!from || r.date >= from) && (!to || r.date <= to); }
+    var days = {}, ms0 = 0, dist = 0, photos = 0, audio = 0, schools = {}, classes = 0, notes = 0, nstops = 0, full = 0;
+    function addMedia(id) { var c = media[id]; if (c) { photos += c.photo; audio += c.audio; } }
+    shs.filter(inR).forEach(function (s) { days[s.date] = 1; ms0 += workedMs(s, nowMs); dist += +s.distanceM || 0; addMedia(s.id); });
+    sts.filter(inR).forEach(function (s) {
+      nstops++; if (s.schoolId) schools[s.schoolId] = 1; classes += +s.classes || 0;
+      var hasNote = String(s.comment || '').trim().length >= 3, mc = media[s.id];
+      if (hasNote) notes++;
+      if (hasNote && mc && mc.photo > 0 && mc.audio > 0) full++;
+      addMedia(s.id);
+    });
+    var km = Math.floor(dist / 1000);
+    var dn = Object.keys(days).length;
+    return {
+      dayMap: days, days: dn, hours: Math.floor(ms0 / 3600000), km: km, stops: nstops, photos: photos, audio: audio,
+      schools: Object.keys(schools).length, classes: classes, notes: notes, full: full,
+      points: dn * 10 + nstops * 3 + photos + audio * 2 + km + notes + full * 3
+    };
+  }
+
+  /** Серія робочих днів поспіль: вихідні, відпустки й неробочі дні серію не рвуть.
+      Щит: один пропущений робочий день на місяць серію теж не рве. */
+  function streaks(ctx, u, days, today) {
+    var first = Object.keys(days).sort()[0]; if (!first) return { cur: 0, best: 0, shield: true, saved: false };
+    if (first < addDays(today, -400)) first = addDays(today, -400);
+    var offs = {}; ctx.all('daysOff').forEach(function (o) { if (o.email === u.email) offs[o.date] = 1; });
+    var hols = cityHolidays(ctx, u.city, first, today), cur = 0, best = 0, used = {};
+    for (var d = first; d <= today; d = addDays(d, 1)) {
+      if (days[d]) { cur++; if (cur > best) best = cur; }
+      else if (isWeekend(d) || offs[d] || holidayIn(hols, d) || d === today) { /* серію не рве */ }
+      else if (cur > 0 && !used[d.slice(0, 7)]) used[d.slice(0, 7)] = 1;
+      else cur = 0;
+    }
+    var mo = today.slice(0, 7);
+    return { cur: cur, best: best, shield: !used[mo], saved: !!used[mo] };
+  }
+
+  // ---------- тижневий виклик міста ----------
+  var CHALLENGE_METRICS = ['visits', 'full', 'days'];
+  function weekStart(ymd) { var w = weekday(ymd); return addDays(ymd, -((w + 6) % 7)); }
+  function challengeKey(city, from) { return 'challenge:' + city + ':' + from; }
+  function challengeValue(metric, list, totalsFor, from, to) {
+    var v = 0;
+    list.forEach(function (x) { var tt = totalsFor(x.email, from, to); v += metric === 'full' ? tt.full : metric === 'days' ? tt.days : tt.stops; });
+    return v;
+  }
+
+  function setChallenge(ctx, p, u) {
+    if (!isViewer(u) && !isAdmin(u)) throw AppError('forbidden');
+    var city = clean(p.city, 80); assertCity(ctx, u, city);
+    var metric = String(p.metric || ''), goal = Math.floor(+p.goal);
+    if (CHALLENGE_METRICS.indexOf(metric) < 0 || !(goal >= 1 && goal <= 5000)) throw AppError('bad_request', 'challenge');
+    var from = weekStart(ctx.today());
+    ctx.put('settings', { key: challengeKey(city, from), value: JSON.stringify({ metric: metric, goal: goal, by: u.email }) });
+    ctx._settings = null;
+    journal(ctx, 'challengeSet', u, { city: city, details: metric + ' ' + goal });
+    return { ok: true };
+  }
+
+  function achievements(ctx, p, u) {
+    var today = ctx.today(), nowMs = ctx.env.now().getTime(), month = today.slice(0, 7);
+    var media = mediaCounts(ctx), shiftsBy = {}, stopsBy = {}, users = ctx.all('users');
+    ctx.all('shifts').forEach(function (s) { (shiftsBy[s.email] = shiftsBy[s.email] || []).push(s); });
+    ctx.all('stops').forEach(function (s) { (stopsBy[s.email] = stopsBy[s.email] || []).push(s); });
+    function totalsFor(email, from, to) { return ambTotals(shiftsBy[email] || [], stopsBy[email] || [], media, nowMs, from, to); }
+    function cityPeopleList(city) {
+      return users.filter(function (x) { return x.role === 'ambassador' && !x.requestedRole && x.city === city && (truthy(x.active) || shiftsBy[x.email]); });
+    }
+    function boardFor(city, from, to) {
+      var rows = cityPeopleList(city).map(function (x) {
+        var tt = totalsFor(x.email, from, to);
+        return { email: x.email, name: displayName(x), avatar: x.avatar || '', gender: x.gender || guessGender(x.middleName), points: tt.points, days: tt.days, stops: tt.stops };
+      }).sort(function (a, b) { return b.points - a.points || a.name.localeCompare(b.name); });
+      rows.forEach(function (r, i) { r.rank = i + 1; });
+      return rows;
+    }
+    var out = { role: u.role, today: today, month: month, goal: MONTH_GOAL };
+    var weekFrom = weekStart(today), settingRows = ctx.all('settings');
+    function challengeFor(city) {
+      var list = cityPeopleList(city), row = settingRows.filter(function (r) { return r.key === challengeKey(city, weekFrom); })[0], cfg = row ? J(row.value, null) : null, auto = false;
+      if (!cfg) { cfg = { metric: 'visits', goal: Math.max(10, list.length * 8) }; auto = true; }
+      var value = challengeValue(cfg.metric, list, totalsFor, weekFrom, today), left = addDays(weekFrom, 6) >= today ? Math.round((new Date(addDays(weekFrom, 6) + 'T12:00:00Z') - new Date(today + 'T12:00:00Z')) / 864e5) : 0;
+      return { city: city, metric: cfg.metric, goal: cfg.goal, value: value, from: weekFrom, to: addDays(weekFrom, 6), daysLeft: left, auto: auto, done: value >= cfg.goal };
+    }
+    /** Скільки тижневих викликів директорів місто вже виконало (повні минулі тижні). */
+    function challengeDone(city) {
+      var n = 0, list = cityPeopleList(city);
+      settingRows.forEach(function (r) {
+        var pre = 'challenge:' + city + ':'; if (r.key.indexOf(pre) !== 0) return;
+        var from = r.key.slice(pre.length); if (from >= weekFrom) return;
+        var cfg = J(r.value, null); if (!cfg) return;
+        if (challengeValue(cfg.metric, list, totalsFor, from, addDays(from, 6)) >= cfg.goal) n++;
+      });
+      return n;
+    }
+    var mFrom = month + '-01', mTo = month + '-31';
+
+    // рейтинг міст за місяць: його бачать усі
+    out.cities = cityList(ctx).map(function (c) {
+      var list = boardFor(c, mFrom, mTo), pts = 0, dd = 0; list.forEach(function (r) { pts += r.points; dd += r.days; });
+      return { city: c, points: pts, days: dd, people: list.length };
+    }).sort(function (a, b) { return b.points - a.points || a.city.localeCompare(b.city); });
+
+    if (u.role === 'ambassador') {
+      var all = totalsFor(u.email), st = streaks(ctx, u, all.dayMap, today), mt = totalsFor(u.email, mFrom, mTo), td = totalsFor(u.email, today, today);
+      var vals = { days: all.days, streak: st.best, stops: all.stops, km: all.km, hours: all.hours, photos: all.photos, audio: all.audio, schools: all.schools, classes: all.classes, notes: all.notes, full: all.full, team: challengeDone(u.city) };
+      out.kind = 'amb'; out.city = u.city;
+      out.points = all.points; out.level = levelInfo(all.points); out.streak = st;
+      out.badges = AMB_BADGES.map(function (b) { return { id: b[0], value: vals[b[0]], tiers: b[1], tier: tierOf(vals[b[0]], b[1]) }; });
+      out.monthStat = { days: mt.days, points: mt.points, stops: mt.stops, full: mt.full, fullPct: mt.stops ? Math.round(mt.full / mt.stops * 100) : 0 };
+      out.challenge = challengeFor(u.city);
+      out.quests = [
+        { id: 'shift', done: td.days >= 1, value: Math.min(td.days, 1), goal: 1 },
+        { id: 'stops', done: td.stops >= 3, value: Math.min(td.stops, 3), goal: 3 },
+        { id: 'photo', done: td.photos >= 1, value: Math.min(td.photos, 1), goal: 1 },
+        { id: 'note', done: td.notes >= 1, value: Math.min(td.notes, 1), goal: 1 }
+      ];
+      var board = boardFor(u.city, mFrom, mTo);
+      out.board = board.slice(0, 10);
+      var me = board.filter(function (r) { return r.email === u.email; })[0];
+      out.me = me ? { rank: me.rank, total: board.length } : null;
+      if (me && out.board.indexOf(me) < 0) out.board.push(me);
+      // кубки: перше місце в місті за повні попередні місяці (12 місяців)
+      var gold = 0, podium = 0, firstDay = Object.keys(all.dayMap).sort()[0] || '', mm = month;
+      for (var i = 0; i < 12 && firstDay; i++) {
+        mm = addDays(mm + '-01', -1).slice(0, 7);
+        if (mm < firstDay.slice(0, 7)) break;
+        var bd = boardFor(u.city, mm + '-01', mm + '-31'), mine = bd.filter(function (r) { return r.email === u.email; })[0];
+        if (mine && mine.points > 0) { if (mine.rank === 1) gold++; if (mine.rank <= 3) podium++; }
+      }
+      out.cups = { gold: gold, podium: podium };
+      return out;
+    }
+
+    // керівники: бали за роботу з командою, каталогом і виправленнями
+    var cities = allowedCities(ctx, u), team = users.filter(function (x) { return x.role === 'ambassador' && !x.requestedRole && (isAdmin(u) || cities.indexOf(x.city) >= 0); });
+    var teamDays = 0, teamStops = 0;
+    team.forEach(function (x) { var tt = totalsFor(x.email); teamDays += tt.days; teamStops += tt.stops; });
+    var lv = {
+      users: users.filter(function (x) { return x.createdBy === u.email; }).length,
+      challenges: settingRows.filter(function (r) { return r.key.indexOf('challenge:') === 0 && (J(r.value, {}) || {}).by === u.email; }).length,
+      schoolsEdit: ctx.all('schools').filter(function (x) { return x.updatedBy === u.email || x.createdBy === u.email; }).length,
+      fixes: ctx.all('overrides').filter(function (x) { return x.by === u.email; }).length,
+      teamDays: teamDays, teamStops: teamStops
+    };
+    var pts = lv.users * 5 + lv.schoolsEdit * 2 + lv.fixes * 2 + lv.teamDays + Math.floor(lv.teamStops / 2) + lv.challenges * 3;
+    out.kind = 'lead'; out.points = pts; out.level = levelInfo(pts);
+    out.badges = LEAD_BADGES.map(function (b) { return { id: b[0], value: lv[b[0]], tiers: b[1], tier: tierOf(lv[b[0]], b[1]) }; });
+    var city = clean(p.city, 80); if (!city || (!isAdmin(u) && cities.indexOf(city) < 0)) city = cities[0] || '';
+    out.city = city;
+    var cb = city ? boardFor(city, mFrom, mTo) : [];
+    out.board = cb.slice(0, 10);
+    var tdays = 0; cb.forEach(function (r) { tdays += r.days; });
+    out.challenge = city ? challengeFor(city) : null;
+    out.team = { city: city, people: cb.length, days: tdays, goal: cb.length * MONTH_GOAL };
+    out.allowedCities = cities;
+    return out;
+  }
+
   // ---------- routing ----------
   var ACTIONS = {
     login:        { pub: true, fn: login },
@@ -1348,6 +1526,8 @@ var AppCore = (function () {
     saveProfile:  { incomplete: true, fn: saveProfile },
     setLang:      { incomplete: true, fn: setLang },
     setAvatar:    { fn: setAvatar },
+    achievements: { fn: achievements },
+    setChallenge: { fn: setChallenge },
     clientEvent:  { incomplete: true, fn: clientEvent },
     logout:       { incomplete: true, fn: logout },
     syncShift:    { role: 'ambassador', fn: syncShift },
@@ -1391,6 +1571,7 @@ var AppCore = (function () {
     try {
       req = req || {};
       SUPERS = (env.superadmins || []).map(function (e) { return String(e).toLowerCase().trim(); });
+      BOSSES = (env.bosses || []).map(function (e) { return String(e).toLowerCase().trim(); });
       var a = ACTIONS[req.action];
       if (!a) throw AppError('unknown_action');
       var ctx = new Ctx(env), user = null, session = null;

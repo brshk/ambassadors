@@ -7,6 +7,7 @@ import { header, bindHeader, openMenu, state, rerender } from './app.js';
 import { icon } from './icons.js';
 import { geoCard, bindGeoCard, getPosition, setFix, showHelp } from './geo.js';
 import { openPocket, closePocket } from './pocket.js';
+import { awardsPage, awardMini } from './awards.js';
 import { mountSchools, pickSchool } from './schools.js';
 import { downloadXlsx } from './xlsx.js';
 
@@ -568,6 +569,7 @@ function bottomNav(active) {
     <a href="#/" class="${active === 'home' ? 'on' : ''}">${icon('home')}<span>${esc(t('navShift'))}</span></a>
     <a href="#/schools" class="${active === 'schools' ? 'on' : ''}">${icon('school')}<span>${esc(t('navSchools'))}</span></a>
     <a href="#/history" class="${active === 'history' ? 'on' : ''}">${icon('calendar')}<span>${esc(t('navDays'))}</span></a>
+    <a href="#/awards" class="${active === 'awards' ? 'on' : ''}">${icon('trophy')}<span>${esc(t('navAwards'))}</span></a>
     <button type="button" id="nav-me">${icon('user')}<span>${esc(t('navProfile'))}</span></button>
   </nav>`;
 }
@@ -638,9 +640,10 @@ function renderHome() {
     ${last?.stops?.length ? `<h2>${esc(t('stopsToday'))}</h2><ul class="stops" id="stops-list"></ul>` : ''}`;
   }
   rootEl.innerHTML = `${header()}
-  <main class="screen with-nav">${body}</main>${bottomNav('home')}`;
+  <main class="screen with-nav"><div id="award-slot"></div>${body}</main>${bottomNav('home')}`;
   bindHeader(rerender);
   bindNav();
+  awardMini($('#award-slot'));
   bindGeoCard();
   $('#start')?.addEventListener('click', startShift);
   $('#acc-help')?.addEventListener('click', showAccHelp);
@@ -754,6 +757,13 @@ async function renderHistory() {
   } catch (e) { if (!old) box.innerHTML = `<div class="alert bad">${esc(errText(e))}</div>`; }
 }
 
+function renderAwards() {
+  rootEl.innerHTML = `${header()}<main class="screen with-nav"><h1>${esc(t('awards'))}</h1><div id="aw-box"></div></main>${bottomNav('awards')}`;
+  bindHeader(rerender);
+  bindNav();
+  awardsPage($('#aw-box'));
+}
+
 // ---------- вхідна точка ----------
 let unsub = null;
 function draw() {
@@ -763,6 +773,7 @@ function draw() {
   if (h === '#/report' && !shift && stopDraft?.final) return renderStopForm();
   if (h === '#/history') return renderHistory();
   if (h === '#/schools') return renderSchools();
+  if (h === '#/awards') return renderAwards();
   if (h === '#/stop' || h === '#/report') location.hash = '#/';
   renderHome();
 }

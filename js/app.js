@@ -1,6 +1,6 @@
 import { t, getLang, setLang } from './i18n.js';
 import { call, DEMO, getToken, setToken, setAuthLostHandler, demoReset } from './api.js';
-import { $, esc, toast, errText, modal, ymd, roleKey, confirmDialog, avatarHtml, avatarFromFile } from './util.js';
+import { $, esc, toast, errText, modal, ymd, roleKey, confirmDialog, avatarHtml, avatarFromFile, getTheme, setTheme, applyTheme } from './util.js';
 import { onQueueChange, stats, kick, clearAll, failedInfo, retryFailed } from './queue.js';
 import { seedDemo, DEMO_USERS } from './demo.js';
 import { supportFooter } from './support.js';
@@ -24,6 +24,11 @@ export function langSwitch() {
   return `<div class="lang-switch" role="group" aria-label="${esc(t('language'))}">
     <button data-lang="uk" class="${getLang() === 'uk' ? 'on' : ''}">УКР</button><button data-lang="ru" class="${getLang() === 'ru' ? 'on' : ''}">РУС</button></div>`;
 }
+export function themeSwitch() {
+  const cur = getTheme();
+  return `<div class="lang-switch" role="group" aria-label="${esc(t('theme'))}">${[['auto', 'themeAuto'], ['light', 'themeLight'], ['dark', 'themeDark']]
+    .map(([m, k]) => `<button type="button" data-mode="${m}" class="${cur === m ? 'on' : ''}">${esc(t(k))}</button>`).join('')}</div>`;
+}
 function bindLang(rootEl, rerender) {
   rootEl.querySelectorAll('[data-lang]').forEach(b => b.addEventListener('click', () => {
     setLang(b.dataset.lang);
@@ -32,6 +37,7 @@ function bindLang(rootEl, rerender) {
   }));
 }
 
+applyTheme();
 const initials = u => ((u?.firstName?.[0] || u?.name?.[0] || '') + (u?.lastName?.[0] || '')).toUpperCase();
 
 // Стара адреса лишилась тільки для того, щоб довідправити незавершене й показати нову.
@@ -86,6 +92,7 @@ export function openMenu(rerender) {
     body: `<div class="me-photo">${avatarHtml(u, 'lg')}<div class="row gap wrap"><button class="btn soft small" id="av-pick">${esc(t(u?.avatar ? 'avatarChange' : 'avatarAdd'))}</button>${u?.avatar ? `<button class="btn ghost small" id="av-del">${esc(t('avatarRemove'))}</button>` : ''}</div><input type="file" id="av-file" accept="image/*" hidden><p class="muted small">${esc(t('avatarHint'))}</p></div>
       <p class="muted">${esc(u?.email || '')}${u?.phone ? '<br>' + esc(u.phone) : ''}</p>
       <div class="field"><label>${esc(t('language'))}</label>${langSwitch()}</div>
+      <div class="field"><label>${esc(t('theme'))}</label>${themeSwitch()}</div>
       <button class="btn soft wide" id="edit-me">${icon('edit')} ${esc(t('editProfile'))}</button>
       ${installCard()}
       ${DEMO ? `<hr><button class="btn ghost small" id="demo-reset">${esc(t('demoReset'))}</button>` : ''}
@@ -94,6 +101,10 @@ export function openMenu(rerender) {
     onClose: v => { if (v === 'logout') logout(); }
   });
   bindInstall();
+  m.el.querySelectorAll('[data-mode]').forEach(b => b.addEventListener('click', () => {
+    setTheme(b.dataset.mode);
+    m.el.querySelectorAll('[data-mode]').forEach(x => x.classList.toggle('on', x === b));
+  }));
   bindLang(m.el, () => { m.close(); rerender(); });
   const saveAv = async v => {
     try { await call('setAvatar', { avatar: v }); state.boot.user.avatar = v; toast(t(v ? 'avatarDone' : 'avatarGone')); m.close(); rerender(); }

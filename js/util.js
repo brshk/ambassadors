@@ -138,7 +138,7 @@ export function deviceLabel() {
 }
 
 // другий і наступні повні адміністратори підписані просто «Адміністратор»
-export const roleKey = u => 'role_' + (u.role === 'superadmin' && u.chief === false ? 'admin' : u.role);
+export const roleKey = u => 'role_' + (u.boss ? 'boss' : u.role === 'superadmin' && u.chief === false ? 'admin' : u.role);
 
 /** Своє фото або намальований чоловічок: вигляд залежить від пошти й не змінюється. */
 function seeded(str) {
@@ -204,4 +204,19 @@ export async function avatarFromFile(file) {
   c.getContext('2d').drawImage(bmp, (bmp.width - side) / 2, (bmp.height - side) / 2, side, side, 0, 0, N, N);
   bmp.close && bmp.close();
   return c.toDataURL('image/jpeg', 0.8);
+}
+
+// ---------- тема: авто (як у системі), світла, темна ----------
+export function getTheme() { const v = localStorage.getItem('theme'); return v === 'light' || v === 'dark' ? v : 'auto'; }
+export function applyTheme() {
+  const m = getTheme(), root = document.documentElement, col = { light: '#f4f4f0', dark: '#0d0e13' };
+  if (m === 'auto') delete root.dataset.theme; else root.dataset.theme = m;
+  document.querySelectorAll('meta[name="theme-color"]').forEach(el => {
+    if (!el.dataset.orig) el.dataset.orig = el.getAttribute('content');
+    el.setAttribute('content', m === 'auto' ? el.dataset.orig : col[m]);
+  });
+}
+export function setTheme(m) {
+  if (m === 'light' || m === 'dark') localStorage.setItem('theme', m); else localStorage.removeItem('theme');
+  applyTheme();
 }

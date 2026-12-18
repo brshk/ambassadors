@@ -7,6 +7,7 @@ import { header, bindHeader, state, rerender } from './app.js';
 import { icon } from './icons.js';
 import { loadLeaflet } from './map.js';
 import { mountSchools } from './schools.js';
+import { awardsPage } from './awards.js';
 import { downloadXlsx } from './xlsx.js';
 
 // Дані для кнопок «Завантажити в Excel»: кожен екран кладе сюди функцію, що повертає рядки.
@@ -39,7 +40,7 @@ function setCity(c) { localStorage.setItem('adminCity', c); }
 
 function shell(content, active) {
   const city = getCity();
-  const tabs = [['overview', 'home'], ['feed', 'calendar'], ['stats', 'route'], ['schools', 'school']].concat(isAdmin() ? [['users', 'users'], ['holidays', 'sun'], ['settings', 'settings'], ['logins', 'key']] : isViewer() ? [['users', 'users']] : []);
+  const tabs = [['overview', 'home'], ['feed', 'calendar'], ['stats', 'route'], ['schools', 'school'], ['awards', 'trophy']].concat(isAdmin() ? [['users', 'users'], ['holidays', 'sun'], ['settings', 'settings'], ['logins', 'key']] : isViewer() ? [['users', 'users']] : []);
   return `${header()}
   <div class="admin-layout">
     <aside class="admin-side">
@@ -376,7 +377,7 @@ async function renderUsers() {
     const moves = isAdmin() ? list.filter(u => u.cityRequest && u.active && ['director', 'marketer'].includes(u.role)) : [];
     box.innerHTML = `${xlBtn('users')}${archivedCount || usersArchive ? `<button class="btn ghost small" id="arc-toggle">${esc(usersArchive ? t('hideArchive') : t('showArchive', { n: archivedCount }))}</button>` : ''}${moves.length ? `<section class="requests"><h2>${esc(t('cityRequestsTitle'))}</h2><ul class="user-list">${moves.map(u => `
       <li class="card">
-        <b>${esc(u.fullName || u.name)}</b> <span class="chip role-${u.role}">${esc(t('role_' + u.role))}</span>
+        <b>${esc(u.fullName || u.name)}</b> <span class="chip role-${u.role}">${esc(t(roleKey(u)))}</span>
         <div class="muted small">${esc(u.email)}</div>
         <div class="small">${esc(t(u.cityRequest.type === 'add' ? 'cityReqAdd' : 'cityReqChange', { city: u.cityRequest.city }))} · ${esc(t('cityNow', { city: u.cities.join(', ') || '—' }))}</div>
         <div class="row gap req-actions"><button class="btn primary small" data-city="1" data-who="${esc(u.email)}">${esc(t('approve'))}</button>
@@ -697,6 +698,12 @@ async function renderSchools() {
   mountSchools($('#sch-box'), { city, canDelete: isAdmin(), canImport: isAdmin(), canArchive: true, onStop: null });
 }
 
+function renderAwardsTab() {
+  rootEl.innerHTML = shell(`<h1>${esc(t('awards'))}</h1><div id="aw-box"></div>`, 'awards');
+  bindShell();
+  awardsPage($('#aw-box'));
+}
+
 // ---------- маршрутизація ----------
 let lastHash = '';
 function draw() {
@@ -707,6 +714,7 @@ function draw() {
   if (m) return renderDay(m[1]);
   const a = h.match(/^#\/amb\/([^/]+)(?:\/(\d{4}-\d{2}-\d{2}))?$/);
   if (a) return a[2] ? renderDay(a[2], decodeURIComponent(a[1])) : renderPerson(decodeURIComponent(a[1]));
+  if (h === '#/awards') return renderAwardsTab();
   if (h === '#/stats') return renderStats();
   if (h === '#/schools') return renderSchools();
   if (h === '#/users' && (isAdmin() || isViewer())) return renderUsers();
