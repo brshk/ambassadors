@@ -1089,7 +1089,7 @@ var AppCore = (function () {
   }
   function cleanVacations(list) {
     return (Array.isArray(list) ? list : []).slice(0, 12).map(function (v) {
-      return { title: clean(v && v.title, 60), from: v && v.from, to: v && v.to };
+      return { title: clean(v && v.title, 60), from: v && v.from, to: v && v.to, plan: clean(v && v.plan, 400) };
     }).filter(function (v) { return isYmd(v.from) && isYmd(v.to) && v.from <= v.to; });
   }
   function schoolStops(ctx, schools) {

@@ -19,7 +19,7 @@ export function schoolsRows(list) {
   return [head, ...list.map(s => [s.name, s.district, s.address, s.grades, s.classCount ?? '', s.format, s.shifts,
     s.cooperate === 'yes' ? 'Так' : s.cooperate === 'no' ? 'Ні' : '', s.refusal,
     s.contacts.map(c => [c.name, c.role, c.phone].filter(Boolean).join(', ')).join('\n'),
-    s.vacations.map(v => `${v.title ? v.title + ': ' : ''}${v.from} – ${v.to}`).join('\n'), s.lastVisit, s.visits, s.note])];
+    s.vacations.map(v => `${v.title ? v.title + ': ' : ''}${v.from} – ${v.to}${v.plan ? ' (' + v.plan + ')' : ''}`).join('\n'), s.lastVisit, s.visits, s.note])];
 }
 
 /** Малює каталог усередині box. opts: { city, canDelete, canImport, onStop(school), picked } */
@@ -68,7 +68,7 @@ export function mountSchools(box, opts) {
       <h3>${esc(t('sf_contacts'))}</h3>
       ${s.contacts.length ? `<ul class="sch-contacts">${s.contacts.map(c => `<li><b>${esc(c.name || '—')}</b>${c.role ? ` <span class="muted small">${esc(c.role)}</span>` : ''}${c.phone ? `<a class="btn small soft" href="${esc(phoneHref(c.phone))}">${icon('phone')} ${esc(c.phone)}</a>` : ''}</li>`).join('')}</ul>` : `<p class="muted small">—</p>`}
       <h3>${esc(t('sf_vacations'))}</h3>
-      ${s.vacations.length ? `<ul class="plain">${s.vacations.map(v => `<li>${esc(v.title || '')} <span class="muted">${esc(fmtDate(v.from, { day: 'numeric', month: 'short' }))} – ${esc(fmtDate(v.to, { day: 'numeric', month: 'short' }))}</span></li>`).join('')}</ul>` : `<p class="muted small">—</p>`}
+      ${s.vacations.length ? `<ul class="plain">${s.vacations.map(v => `<li>${esc(v.title || '')} <span class="muted">${esc(fmtDate(v.from, { day: 'numeric', month: 'short' }))} – ${esc(fmtDate(v.to, { day: 'numeric', month: 'short' }))}</span>${v.plan ? `<div class="small muted">${esc(t('vacPlan'))}: ${esc(v.plan)}</div>` : ''}</li>`).join('')}</ul>` : `<p class="muted small">—</p>`}
       <button class="btn soft small" id="sch-vac">${icon('plus')} ${esc(t('sf_addVac'))}</button>
       <div class="row wrap gap sch-actions">
         ${opts.onStop ? `<button class="btn accent" id="sch-stop">${icon('plus')} ${esc(t('schoolOnStop'))}</button>` : ''}
@@ -150,7 +150,7 @@ export function mountSchools(box, opts) {
 export function editSchool(s, city, done) {
   const v = s || { name: '', district: '', address: '', grades: '', classCount: null, format: '', shifts: '', ways: '', cooperate: '', refusal: '', contacts: [], vacations: [], note: '' };
   const f = (id, key, extra = '') => `<div class="field"><label for="sf-${id}">${esc(t('sf_' + key))}</label><input id="sf-${id}" value="${esc(v[id] ?? '')}" ${extra}></div>`;
-  const contactRow = (c = {}) => `<div class="sf-contact"><input data-k="name" placeholder="${esc(t('sf_contactName'))}" value="${esc(c.name || '')}"><input data-k="role" placeholder="${esc(t('sf_contactRole'))}" value="${esc(c.role || '')}"><input data-k="phone" type="tel" placeholder="${esc(t('sf_contactPhone'))}" value="${esc(c.phone || '')}"><button type="button" class="icon-btn" data-rm aria-label="${esc(t('delete'))}">${icon('x')}</button></div>`;
+  const contactRow = (c = {}) => `<div class="sf-contact"><input data-k="name" placeholder="${esc(t('sf_contactName'))}" value="${esc(c.name || '')}"><input data-k="role" placeholder="${esc(t('sf_contactRole'))}" value="${esc(c.role || '')}"><input data-k="phone" type="tel" placeholder="${esc(t('sf_contactPhone'))}" value="${esc(c.phone || '')}"><button type="button" class="icon-btn" data-rm aria-label="${esc(t('delete'))}">${icon('x')}</button><textarea data-k="plan" rows="2" maxlength="400" placeholder="${esc(t('vacPlanPh'))}">${esc(x.plan || '')}</textarea></div>`;
   const vacRow = (x = {}) => `<div class="sf-vac"><input data-k="title" placeholder="${esc(t('sf_vacTitle'))}" value="${esc(x.title || '')}"><input data-k="from" type="date" value="${esc(x.from || '')}" aria-label="${esc(t('sf_from'))}"><input data-k="to" type="date" value="${esc(x.to || '')}" aria-label="${esc(t('sf_to'))}"><button type="button" class="icon-btn" data-rm aria-label="${esc(t('delete'))}">${icon('x')}</button></div>`;
   const m = modal({
     title: t(s ? 'schoolEdit' : 'schoolAdd'), wide: true,
@@ -178,7 +178,7 @@ export function editSchool(s, city, done) {
   $('#sf-addv', el).addEventListener('click', () => { $('#sf-vacs', el).insertAdjacentHTML('beforeend', vacRow()); });
   el.addEventListener('click', e => { const b = e.target.closest('[data-rm]'); if (b) b.parentElement.remove(); });
   $('#sf', el).addEventListener('submit', e => { e.preventDefault(); save(); });
-  const rows = (sel) => $$(sel, el).map(r => Object.fromEntries($$('input', r).map(i => [i.dataset.k, i.value.trim()])));
+  const rows = (sel) => $$(sel, el).map(r => Object.fromEntries($$('input, textarea', r).map(i => [i.dataset.k, i.value.trim()])));
   async function save() {
     const g = id => $('#sf-' + id, el).value.trim();
     if (!g('name')) { toast(t('err_bad_request'), 'bad'); return $('#sf-name', el).focus(); }
@@ -211,17 +211,18 @@ export function addVacation(s, done) {
   const m = modal({
     title: t('sf_addVac') + ' · ' + s.name,
     body: `<form id="vf" class="sf"><div class="field"><label for="vf-title">${esc(t('sf_vacTitle'))}</label><input id="vf-title" maxlength="80" placeholder="Осінні, зимові, весняні…"></div>
-      <div class="grid2"><div class="field"><label for="vf-from">${esc(t('sf_from'))}</label><input id="vf-from" type="date" required></div><div class="field"><label for="vf-to">${esc(t('sf_to'))}</label><input id="vf-to" type="date" required></div></div></form>`,
+      <div class="grid2"><div class="field"><label for="vf-from">${esc(t('sf_from'))}</label><input id="vf-from" type="date" required></div><div class="field"><label for="vf-to">${esc(t('sf_to'))}</label><input id="vf-to" type="date" required></div></div>
+      <div class="field"><label for="vf-plan">${esc(t('vacPlan'))} <span class="muted small">${esc(t('optional'))}</span></label><textarea id="vf-plan" rows="3" maxlength="400" placeholder="${esc(t('vacPlanPh'))}"></textarea><p class="muted small">${esc(t('vacPlanHint'))}</p></div></form>`,
     actions: [{ label: t('cancel') }, { label: t('save'), kind: 'primary', onClick: () => { save(); return false; } }]
   });
   const el = m.el;
   $('#vf', el).addEventListener('submit', e => { e.preventDefault(); save(); });
   async function save() {
-    const title = $('#vf-title', el).value.trim(), from = $('#vf-from', el).value, to = $('#vf-to', el).value;
+    const title = $('#vf-title', el).value.trim(), from = $('#vf-from', el).value, to = $('#vf-to', el).value, plan = $('#vf-plan', el).value.trim();
     if (!from || !to || to < from) { toast(t('err_bad_request'), 'bad'); return; }
     const body = { id: s.id, city: s.city, name: s.name, district: s.district || '', address: s.address || '', grades: s.grades || '', classCount: s.classCount ?? '',
       format: s.format || '', shifts: s.shifts || '', ways: s.ways || '', cooperate: s.cooperate || '', refusal: s.refusal || '', note: s.note || '',
-      contacts: s.contacts || [], vacations: [...(s.vacations || []), { title, from, to }] };
+      contacts: s.contacts || [], vacations: [...(s.vacations || []), { title, from, to, plan }] };
     try { await call('saveSchool', body); m.close(); toast(t('schoolSavedMsg')); done && done(); } catch (e) { toast(errText(e), 'bad'); }
   }
 }
